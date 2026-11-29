@@ -188,3 +188,12 @@ pub async fn resume_session(
         .resume_session(&session_id, accept_config_change)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn release_session(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+) -> Result<(), DesktopError> {
+    state.release_session(session_id.as_deref()).await
+}

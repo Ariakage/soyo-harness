@@ -932,6 +932,15 @@ export const useAppStore = create<AppState>((set, get) => {
       ) {
         return;
       }
+      // Release the helper's prepared handle for the session being left.
+      // Without this every session the window ever opened stays tracked in
+      // the helper, and archive/delete refuse them all with `session_busy`.
+      // Best-effort: a refusal (e.g. `run_active` while the session's run is
+      // still live) must never block entering the draft.
+      const previousId = get().sessionId;
+      if (previousId) {
+        void commands.releaseSession(previousId).catch(() => {});
+      }
       set({
         ...applySessionDto(null),
         thinkingEntries: [],
@@ -1251,6 +1260,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     resumeSession: async (sessionId, acceptConfigChange = false) => {
+      const previousId = get().sessionId;
       try {
         const res = await commands.resumeSession(sessionId, acceptConfigChange);
         if (res.status !== "ok") {
@@ -1260,6 +1270,13 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           set({ error: res.error, configChangeSessionId: null });
           return "error";
+        }
+        // The switch succeeded: release the session being left so it stops
+        // counting as tracked in the helper (see startNewSession). The helper
+        // refuses with `run_active` if its run is still live, which is the
+        // correct outcome — a live session must stay tracked.
+        if (previousId && previousId !== sessionId) {
+          void commands.releaseSession(previousId).catch(() => {});
         }
         const boot = res.data.bootstrap;
         const recoveryParts: string[] = [];

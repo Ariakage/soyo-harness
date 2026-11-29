@@ -2537,7 +2537,12 @@ impl HostService {
     ) -> Result<(), DesktopError> {
         let mut guard = self.inner.lock().await;
         let Some(sid) = guard.resolve_session_id(session_id, conn_id) else {
-            guard.connection_sessions.remove(&conn_id);
+            // Nothing to release: an unbound release is a no-op for the slot
+            // map but still drops the connection binding, matching the
+            // pre-explicit-id semantics of "close whatever I had open".
+            if session_id.is_none() {
+                guard.connection_sessions.remove(&conn_id);
+            }
             return Ok(());
         };
         if let Some(slot) = guard.sessions.get(&sid)
@@ -2549,10 +2554,24 @@ impl HostService {
                     "Cancel or wait for the active run before closing the session",
                 ));
             }
-            guard.connection_sessions.remove(&conn_id);
+            // Another connection owns the live run: this connection cannot
+            // release the slot, but dropping its binding is harmless.
+            if guard.connection_sessions.get(&conn_id) == Some(&sid) {
+                guard.connection_sessions.remove(&conn_id);
+            }
             return Ok(());
         }
-        guard.connection_sessions.remove(&conn_id);
+        // Only the binding that actually points at the released session is
+        // dropped — releasing session A must never strip this connection's
+        // binding to session B it has since switched to.
+        if guard.connection_sessions.get(&conn_id) == Some(&sid) {
+            guard.connection_sessions.remove(&conn_id);
+        }
+        if let Some(slot) = guard.sessions.get_mut(&sid)
+            && slot.owner_conn_id == Some(conn_id)
+        {
+            slot.owner_conn_id = None;
+        }
         let still_referenced = guard.connection_sessions.values().any(|&id| id == sid);
         if !still_referenced {
             guard.sessions.remove(&sid);

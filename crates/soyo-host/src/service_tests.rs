@@ -1970,4 +1970,108 @@ enabled = true
     }
 
 
+    /// X-06 companion: releasing session A must never strip the connection's
+    /// binding to session B it has since switched to — the desktop calls
+    /// `release_session` for the session being left *after* the switch to the
+    /// new session already rebound the connection.
+    #[tokio::test]
+    async fn release_of_previous_session_keeps_current_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["switching".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        // s1 belongs to conn 1; s2 starts out on conn 2 so the binding game
+        // below is exact: creating s2 on conn 1 would rebind the connection to
+        // it immediately, and the explicit submit into s1 would then be
+        // rejected as cross-binding (`session_changed`). conn 2 releases s2 at
+        // once, making it resumable by conn 1 (a slot owned by another client
+        // refuses resume with `session_busy`).
+        let conn = ClientOwner {
+            conn_id: 1,
+            request_id: 1,
+        };
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let s2 = state.new_session_for(2, None, None).await.unwrap();
+        state.release_session_for(2, None).await.unwrap();
+
+        // Bind conn 1 to s1, then switch it to s2 (resume rebinds).
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt_for(
+                conn,
+                SubmitPromptParams {
+                    prompt: "work in s1".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.session_id, s1.id);
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        state
+            .resume_session_for(
+                1,
+                &ResumeSessionDto {
+                    session_id: s2.id.clone(),
+                    accept_config_change: false,
+                    cwd_explicit: false,
+                    profile_explicit: false,
+                    mode_override: None,
+                    migrate_history: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Release the session being left — exactly what the desktop does
+        // after a successful switch.
+        state
+            .release_session_for(1, Some(s1.id.as_str()))
+            .await
+            .unwrap();
+
+        // The connection must still be bound to s2: a follow-up submit
+        // without an explicit session id resolves to s2, not to nothing.
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let res2 = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 2,
+                },
+                SubmitPromptParams {
+                    prompt: "follow-up".into(),
+                    session_id: None,
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res2.session_id, s2.id,
+            "the binding to the switched-to session must survive releasing the previous one"
+        );
+        while let Some(env) = rx2.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+
+        // s1 is fully released: archive no longer refuses it as tracked.
+        state.set_session_archived(&s1.id, true).await.unwrap();
+    }
+
 }

@@ -2318,4 +2318,56 @@ describe("App Stage 3 runtime integration", () => {
       createNew: false,
     });
   });
+
+  it("releases the previous session when switching sessions or entering a draft", async () => {
+    const released: (string | null)[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return sampleBootstrap();
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "release_session") {
+        released.push((args as { sessionId?: string | null })?.sessionId ?? null);
+        return null;
+      }
+      if (cmd === "resume_session") {
+        const other = sampleBootstrap();
+        other.session = {
+          ...(sampleBootstrap().session as NonNullable<
+            ReturnType<typeof sampleBootstrap>["session"]
+          >),
+          id: "01930000-0000-7000-8000-000000000002",
+          title: "Second session",
+        };
+        return { bootstrap: other, recovered_runs: 0, recovered_tools: 0 };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Existing session context/)).toBeTruthy();
+    });
+    expect(useAppStore.getState().sessionId).toBe(
+      "01930000-0000-7000-8000-000000000001"
+    );
+
+    // Switching to another session releases the one being left (X-06) so the
+    // helper stops tracking it and archive/delete stop refusing it.
+    await act(async () => {
+      await useAppStore.getState().resumeSession(
+        "01930000-0000-7000-8000-000000000002"
+      );
+    });
+    await waitFor(() => {
+      expect(released).toContain("01930000-0000-7000-8000-000000000001");
+    });
+
+    // Entering a draft from the second session releases it as well.
+    await act(async () => {
+      await useAppStore.getState().startNewSession();
+    });
+    await waitFor(() => {
+      expect(released).toContain("01930000-0000-7000-8000-000000000002");
+    });
+    expect(useAppStore.getState().sessionId).toBeNull();
+  });
 });

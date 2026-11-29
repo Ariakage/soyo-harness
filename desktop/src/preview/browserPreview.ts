@@ -894,6 +894,8 @@ export function installBrowserPreviewMock(): boolean {
         );
         return null;
       }
+      case "release_session":
+        return null;
       case "delete_session": {
         const payload = args as { sessionId?: string } | undefined;
         samplePage.items = samplePage.items.filter(
