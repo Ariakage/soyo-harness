@@ -333,6 +333,19 @@ pub struct GarbageCollection {
     pub deferred: usize,
 }
 
+/// Outcome of removing one deleted session's owned objects. `leased` and
+/// `deferred` count entries left in place: a live reader still leases them,
+/// or the entry could not be safely attributed. Cleanup never fails over a
+/// single unreadable entry — the owning session is already gone, so leftover
+/// bytes only become eligible again through a later GC pass.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionObjectCleanup {
+    pub removed: usize,
+    pub leased: usize,
+    pub deferred: usize,
+}
+
 impl OutputStore {
     pub fn open(
         path: impl AsRef<Path>,
@@ -595,6 +608,22 @@ impl OutputStore {
         max_remove: usize,
     ) -> Result<GarbageCollection, BoundaryError> {
         self.inner.collect_garbage(pinned_refs, max_remove)
+    }
+
+    /// Remove every object owned by a session being deleted (`X-01`): sealed
+    /// and published captures, media snapshots, publication markers, and
+    /// unsealed reservations whose headers name this session. Ownership is
+    /// the deletion criterion — loads and publications are session-scoped, so
+    /// no other session can ever use these bytes once the owner is gone, and
+    /// content shared with it stays exactly as broken as it already was.
+    /// Leased or unattributable entries are skipped, never unlinked blindly.
+    /// The caller runs this after the session's rows are gone; the operation
+    /// is idempotent, so a retried delete converges.
+    pub fn remove_session_objects(
+        &self,
+        session_id: SessionId,
+    ) -> Result<SessionObjectCleanup, BoundaryError> {
+        self.inner.remove_session_objects(session_id)
     }
 }
 

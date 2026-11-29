@@ -1635,6 +1635,85 @@ scopes = ["docs:read"]
         assert_eq!(err.code, "invalid_session_id");
     }
 
+    /// `X-01`: deleting a session removes the OutputStore objects it owned —
+    /// published captures and media snapshots — while another session's
+    /// objects survive untouched.
+    #[tokio::test]
+    async fn delete_session_cleans_up_owned_outputstore_objects() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let data_dir = cfg.data_dir.clone();
+        let limits = cfg.output_capture.limits;
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["with artifacts".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt(submit_params("make a session"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = res.session_id.clone();
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        state
+            .release_session_for(0, Some(session_id.as_str()))
+            .await
+            .unwrap();
+
+        // Plant owned artifacts the way tool capture would: one media
+        // snapshot owned by the doomed session, one owned by a survivor.
+        let registry = Arc::new(soyo_core::credentials::SecretRegistry::default());
+        let outputs =
+            soyo_core::output_store::OutputStore::open(data_dir.join("outputs"), limits, registry)
+                .unwrap();
+        let doomed_id: soyo_core::contract::SessionId =
+            serde_json::from_value(serde_json::json!(session_id)).unwrap();
+        let doomed = outputs
+            .put_media(
+                doomed_id,
+                soyo_core::media::MediaKind::Image,
+                "image/png",
+                "doomed.png",
+                b"doomed bytes",
+            )
+            .unwrap();
+        let doomed_ref = doomed.reference.clone();
+        drop(doomed);
+        let survivor_id = soyo_core::contract::SessionId::new();
+        let survivor = outputs
+            .put_media(
+                survivor_id,
+                soyo_core::media::MediaKind::Image,
+                "image/png",
+                "survivor.png",
+                b"survivor bytes",
+            )
+            .unwrap();
+        let survivor_ref = survivor.reference.clone();
+        drop(survivor);
+        // Both objects load before the delete.
+        assert!(outputs.load_media(doomed_id, &doomed_ref).is_ok());
+        assert!(outputs.load_media(survivor_id, &survivor_ref).is_ok());
+
+        state.delete_session(&session_id).await.unwrap();
+
+        // The doomed session's object is gone; the survivor's is intact.
+        let err = outputs.load_media(doomed_id, &doomed_ref).unwrap_err();
+        assert_eq!(err.0.code, "media_unavailable", "{err:?}");
+        assert!(
+            outputs.load_media(survivor_id, &survivor_ref).is_ok(),
+            "objects owned by other sessions must survive the delete"
+        );
+    }
+
     /// A session still tracked by a connection refuses both archive and
     /// delete with `session_busy`; release restores availability.
     #[tokio::test]

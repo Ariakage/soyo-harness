@@ -963,6 +963,95 @@ impl Inner {
         records.sort_by(|left, right| left.reservation_id.cmp(&right.reservation_id));
         Ok(records)
     }
+    /// Remove every object owned by a deleted session: sealed and published
+    /// output captures, media snapshots, their publication markers, and
+    /// unsealed reservations. Ownership is authoritative because loads and
+    /// publications are session-scoped — no other session can ever use these
+    /// bytes again once the owner is gone. Objects still leased by a live
+    /// reader (a racing process that opened them before the delete) are
+    /// skipped rather than unlinked under the reader; corruption in one entry
+    /// never blocks cleanup of the rest, and the result reports what remains.
+    pub(super) fn remove_session_objects(
+        &self,
+        session_id: SessionId,
+    ) -> Result<SessionObjectCleanup, BoundaryError> {
+        let _lock = self.directory_lock()?;
+        self.repair_atomic_links()?;
+        let mut report = SessionObjectCleanup::default();
+        for name in self.names(false)? {
+            if temporary_name(&name) {
+                continue;
+            }
+            let owned = if let Some(id) = object_id(&name) {
+                match self.header(&mut self.open_file(&name)?, id) {
+                    Ok(header) => Some(header.scope.session_id == session_id),
+                    Err(_) => None,
+                }
+            } else if let Some(id) = media_id(&name) {
+                match self.media_header(&mut self.open_file(&name)?, id) {
+                    Ok(header) => Some(header.session_id == session_id),
+                    Err(_) => None,
+                }
+            } else if let Some(id) = pending_id(&name) {
+                match self.pending(id) {
+                    Ok(pending) => Some(pending.scope.session_id == session_id),
+                    Err(_) => None,
+                }
+            } else {
+                continue;
+            };
+            let Some(owned) = owned else {
+                // An unreadable entry must not be attributed either way; leave
+                // it in place rather than risk deleting another session's bytes.
+                report.deferred += 1;
+                continue;
+            };
+            if !owned {
+                continue;
+            }
+            let file = match self.open_file(&name) {
+                Ok(file) => file,
+                Err(failure)
+                    if failure.0.code == "output_permissions"
+                        || failure.0.code == "output_unavailable" =>
+                {
+                    report.deferred += 1;
+                    continue;
+                }
+                Err(failure) => return Err(failure),
+            };
+            // SAFETY: flock operates only on this owned regular-file descriptor.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let failure = std::io::Error::last_os_error();
+                if failure.kind() == std::io::ErrorKind::WouldBlock {
+                    report.leased += 1;
+                    continue;
+                }
+                return Err(error("output_io", "Output object lease cannot be checked"));
+            }
+            private_file(&file)?;
+            self.dir
+                .remove_file(&name)
+                .map_err(|_| error("output_io", "Output object removal failed"))?;
+            if let Some(id) = object_id(&name).or_else(|| media_id(&name)) {
+                let marker = published_name(id);
+                if self
+                    .dir
+                    .try_exists(&marker)
+                    .map_err(|_| error("output_io", "Output publication state is unavailable"))?
+                {
+                    let _marker = self.open_file(&marker)?;
+                    self.dir
+                        .remove_file(&marker)
+                        .map_err(|_| error("output_io", "Output publication cleanup failed"))?;
+                }
+            }
+            report.removed += 1;
+        }
+        self.sync_directory()?;
+        Ok(report)
+    }
+
     pub(super) fn collect_garbage(
         &self,
         pinned_refs: &BTreeSet<String>,

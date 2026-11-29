@@ -16,6 +16,8 @@ Schema 3 为 `sessions` 表新增 `archived_at INTEGER` 可空列及索引。**�
 
 删除与任务队列的关系：F-08 的 `tasks/tasks.sqlite3` 是独立数据库，`tasks.session_id` 没有指向会话库的外键级联。因此宿主层 `delete_session` 在删除前检查该会话的非终态任务（queued／running／paused／blocked／waiting_unknown），存在即以 `session_busy` 失败关闭——否则 queued 行会永远对不存在的会话重派失败、`waiting_unknown` 行永远无法解决。操作员须先 `soyo task cancel` 终结任务再删除会话。对已经产生的孤儿行（例如早期版本删除过带任务的会话），`soyo task list` 以 `[orphaned: session deleted]` 标注会话行已不存在的任务，`soyo task recover` 在恢复未知派发的同时把这些孤儿任务显式终结为 `cancelled`（failure 记 `task_session_deleted`），终态行不再改动。
 
+删除与 OutputStore 的关系：会话的工具捕获字节与媒体快照以对象头中的 `session_id` 为所有权标记，加载与发布均按会话校验——属某会话的对象对其他会话从来不可用。因此删除事务提交后，宿主层按所有权定向清理：删除对象头属于该会话的全部已发布／已封存捕获、媒体快照、发布标记与未封存 reservation（`OutputStore::remove_session_objects`）。仍被活动读者 lease 的对象与无法安全判读的条目跳过保留（删除已提交，不为清理失败而失败）；内容寻址下不存在跨会话共享的所有权，其他会话的对象不受影响。清理幂等，重复删除收敛为零。
+
 每次执行模型请求的项目上下文来源元数据在请求前记入同一会话的状态日志：请求 ID、指纹和各来源的路径、作用域、类型及 SHA-256。记录不包含指令或 Skill 正文；持久化失败时停止该模型请求。旧会话可能没有此类记录。
 
 机器事件与相应持久状态同事务提交后输出；可见文本 delta 不单独写库。事件序号按会话预留，重启后未使用的序号留空，不会复用。每次运行的执行／审核请求计数、工具次数、持续时间及可用 token 用量和显式费率估算也记录在状态日志；会话详情可查询。

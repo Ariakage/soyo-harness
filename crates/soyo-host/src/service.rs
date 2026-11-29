@@ -2746,7 +2746,32 @@ impl HostService {
             .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
         let outcome = store.delete_session(parsed_id).await;
         drop(lock);
-        outcome.map_err(|err| DesktopError::from_boundary(&err, &secrets))
+        outcome.map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+        // `X-01`: removal of the session's rows orphans its published
+        // OutputStore bytes — content the user expectably erases with the
+        // session. Delete every object the session owned; loads are
+        // session-scoped, so no other session can ever use them again. This
+        // is best-effort after the committed delete: a store that cannot be
+        // opened or scanned here leaves bytes a later maintenance pass can
+        // still collect, never a failed delete of already-removed rows.
+        if let Ok(cfg) = self.require_config().await {
+            // Bytes a racing reader still leases or an entry too corrupt to
+            // attribute are left behind on purpose — the delete itself
+            // already committed and must not fail over cleanup. Opening the
+            // store scans and locks the object directory, so both the open
+            // and the sweep stay on a blocking thread.
+            let registry = self.secrets.clone();
+            let _ = offload_boundary(move || {
+                let outputs = soyo_core::output_store::OutputStore::open(
+                    cfg.data_dir.join("outputs"),
+                    cfg.output_capture.limits,
+                    registry,
+                )?;
+                outputs.remove_session_objects(parsed_id)
+            })
+            .await;
+        }
+        Ok(())
     }
 
     /// Load one session's durable record by id (`get_session`). Returns the

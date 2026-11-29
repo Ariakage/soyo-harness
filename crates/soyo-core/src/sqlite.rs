@@ -1597,6 +1597,13 @@ impl SqliteStore {
     /// transaction. The caller must hold the session lock; live sessions must
     /// never reach this path. Orphaned guard/lock files are removed afterwards
     /// on a best-effort basis.
+    ///
+    /// This removes the durable pin roots for the session's OutputStore
+    /// objects but not the objects themselves — the object backend is a
+    /// separate private directory this store never opens. Callers with access
+    /// to the configured data directory must sweep owned artifacts afterwards
+    /// (`OutputStore::remove_session_objects`); the host service does so in
+    /// its own delete path.
     pub async fn delete_session(&self, session_id: SessionId) -> Result<(), BoundaryError> {
         let inner = self.inner.clone();
         let root = self

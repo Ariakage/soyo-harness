@@ -873,3 +873,127 @@ fn regex_limits_are_explicit_while_literal_search_still_finds_long_lines() {
         .is_err()
     );
 }
+
+#[test]
+fn remove_session_objects_deletes_only_objects_the_deleted_session_owned() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root, Arc::new(SecretRegistry::default()));
+    // The deleted session owns a published output object and a media snapshot.
+    let doomed = scope();
+    let output = seal(&store, doomed.clone(), 64, b"doomed capture");
+    store
+        .publish(doomed.session_id, &output.metadata.output_ref)
+        .unwrap();
+    let doomed_out_ref = output.metadata.output_ref.clone();
+    drop(output);
+    let doomed_media = store
+        .put_media(
+            doomed.session_id,
+            crate::media::MediaKind::Image,
+            "image/png",
+            "doomed.png",
+            b"doomed media",
+        )
+        .unwrap();
+    let doomed_media_ref = doomed_media.reference.clone();
+    drop(doomed_media);
+    // A second session owns lookalike objects that must survive.
+    let survivor = OutputScope {
+        session_id: SessionId::new(),
+        ..scope()
+    };
+    let keep = seal(&store, survivor.clone(), 64, b"surviving capture");
+    store
+        .publish(survivor.session_id, &keep.metadata.output_ref)
+        .unwrap();
+    let keep_ref = keep.metadata.output_ref.clone();
+    drop(keep);
+    let keep_media = store
+        .put_media(
+            survivor.session_id,
+            crate::media::MediaKind::Image,
+            "image/png",
+            "keep.png",
+            b"surviving media",
+        )
+        .unwrap();
+    let keep_media_ref = keep_media.reference.clone();
+    drop(keep_media);
+
+    let report = store.remove_session_objects(doomed.session_id).unwrap();
+    assert_eq!(report.removed, 2, "{report:?}");
+    assert_eq!(report.leased, 0, "{report:?}");
+    // The doomed session's objects are gone from disk and inventory.
+    assert_eq!(
+        code(store.describe(doomed.session_id, &doomed_out_ref)),
+        "output_unavailable"
+    );
+    assert_eq!(
+        code(store.load_media(doomed.session_id, &doomed_media_ref)),
+        "media_unavailable"
+    );
+    // The other session's objects survive intact and readable.
+    assert!(
+        store
+            .describe(survivor.session_id, &keep_ref)
+            .unwrap()
+            .artifact_complete
+    );
+    assert_eq!(
+        store
+            .load_media(survivor.session_id, &keep_media_ref)
+            .unwrap()
+            .data,
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"surviving media"
+        )
+    );
+    // Cleanup is idempotent: a retried delete converges to zero removals.
+    let second = store.remove_session_objects(doomed.session_id).unwrap();
+    assert_eq!(second.removed, 0, "{second:?}");
+}
+
+#[test]
+fn remove_session_objects_skips_leased_objects_and_removes_pending_reservations() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root, Arc::new(SecretRegistry::default()));
+    let doomed = scope();
+    // A published object whose lease is still held by a live reader.
+    let output = seal(&store, doomed.clone(), 64, b"leased capture");
+    store
+        .publish(doomed.session_id, &output.metadata.output_ref)
+        .unwrap();
+    let leased_ref = output.metadata.output_ref.clone();
+    let lease = store.lease(doomed.session_id, &leased_ref).unwrap();
+    // An unsealed reservation owned by the same session (crashed producer).
+    let reservation = store.begin(doomed.clone(), 64).unwrap();
+    let reservation_id = reservation.reservation_id().to_owned();
+    let report = store.remove_session_objects(doomed.session_id).unwrap();
+    // The leased object is skipped, never unlinked under its reader.
+    assert!(report.leased >= 1, "{report:?}");
+    assert!(
+        store.describe(doomed.session_id, &leased_ref).is_ok(),
+        "leased object must survive cleanup"
+    );
+    drop(lease);
+    drop(reservation);
+    // The sealed capture's own lease must also go, or the object stays pinned
+    // under the converging pass exactly as the production contract requires.
+    drop(output);
+    // Once the lease releases, a converging pass removes what remains.
+    let converged = store.remove_session_objects(doomed.session_id).unwrap();
+    assert!(converged.removed >= 2, "{converged:?}");
+    assert_eq!(
+        code(store.describe(doomed.session_id, &leased_ref)),
+        "output_unavailable"
+    );
+    assert!(
+        store
+            .inventory()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.reservation_id != reservation_id),
+        "the unsealed reservation must be cleaned up as well"
+    );
+}
