@@ -1360,7 +1360,11 @@ fn normalize_roots(paths: &[PathBuf]) -> Result<Vec<PathBuf>, BoundaryError> {
     result.dedup();
     Ok(result)
 }
-pub(crate) fn normalize_path(path: &Path) -> Result<PathBuf, BoundaryError> {
+/// Canonicalize the deepest existing prefix of an absolute sandbox path and
+/// re-append the non-existing tail, rejecting traversal and NUL. Shared by
+/// host-sandbox assembly and the persistent-subagent protected-set
+/// recomputation (`G-05`), so both surfaces normalize identically.
+pub fn normalize_path(path: &Path) -> Result<PathBuf, BoundaryError> {
     if !path.is_absolute()
         || path.as_os_str().as_bytes().contains(&0)
         || path

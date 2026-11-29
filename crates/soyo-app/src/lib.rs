@@ -46,7 +46,12 @@ use soyo_core::{
         read::{ReadLimits, ReadTools},
     },
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 /// Shared boxed error that can cross a blocking-thread boundary.
 pub type SharedError = Box<dyn std::error::Error + Send + Sync>;
@@ -887,4 +892,42 @@ pub(crate) fn configure_host_sandbox(
     private_paths.extend(sandbox.protected_paths.iter().cloned());
     private_paths.extend(git_control.private_paths);
     Ok(private_paths)
+}
+
+/// Recompute the host-protected path set for a workspace the way a live run
+/// would assemble it, without opening any run-scoped stores.
+///
+/// Persistent-subagent operator/worker surfaces (`diff`, `merge`, finish-time
+/// conflict scan) run outside a live parent runtime, so the protected set the
+/// in-process path registers piecemeal — host sandbox paths, project-control
+/// directories, memory/checkpoint/output/browser store roots — must be
+/// recomputed here or those merges silently lose every protection (`G-05`).
+/// The result also feeds the spawn-time policy snapshot as `extra_protected`,
+/// keeping both surfaces on one source of truth.
+pub fn host_protected_paths(
+    config: &Config,
+    workspace: &std::path::Path,
+) -> Result<Vec<PathBuf>, SharedError> {
+    let mut sandbox = soyo_core::execution::SandboxPolicy::workspace(workspace.to_path_buf());
+    sandbox.backend = config.sandbox.backend;
+    let mut protected = configure_host_sandbox(config, workspace, &mut sandbox)?;
+    protected.extend(sandbox.protected_paths.iter().cloned());
+    if config.browser.credentials.enabled
+        && let Some(store) = config.browser.credentials.store.as_ref()
+    {
+        protected.push(store.clone());
+    }
+    protected.push(config.data_dir.join("outputs"));
+    protected.push(config.data_dir.join("checkpoints"));
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(protected.len());
+    for path in protected {
+        let normalized = soyo_core::execution::normalize_path(&path)
+            .map_err(|error| -> SharedError { Box::new(error) })?;
+        if seen.insert(normalized.clone()) {
+            out.push(normalized);
+        }
+    }
+    out.sort();
+    Ok(out)
 }

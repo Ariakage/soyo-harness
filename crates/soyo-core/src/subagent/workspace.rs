@@ -701,7 +701,12 @@ impl IsolatedWorkspace {
             let rel = validate_relative_workspace_path(&change.path)?;
             check_no_symlinks_under(&self.parent_workspace, &rel)?;
             let abs = self.parent_workspace.join(&rel);
-            if path_overlaps_protected(&abs, protected_paths) {
+            if path_overlaps_protected(&abs, protected_paths)
+                || crate::permissions::is_workspace_project_control_path(
+                    &self.parent_workspace,
+                    &abs,
+                )
+            {
                 return Err(failure(
                     error_codes::PATH_DENIED,
                     "merge target addresses protected host storage",
@@ -783,6 +788,10 @@ impl IsolatedWorkspace {
             check_no_symlinks_under(&self.parent_workspace, &rel_path)?;
             let parent_abs = self.parent_workspace.join(&rel_path);
             if path_overlaps_protected(&parent_abs, protected_paths)
+                || crate::permissions::is_workspace_project_control_path(
+                    &self.parent_workspace,
+                    &parent_abs,
+                )
                 || !allowed_write_roots
                     .iter()
                     .any(|root| parent_abs.starts_with(root))

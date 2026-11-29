@@ -61,6 +61,23 @@ pub(crate) fn has_exec_environment_override(arguments: &serde_json::Value) -> bo
         .is_some_and(|env| env.as_object().is_none_or(|values| !values.is_empty()))
 }
 
+/// In-workspace project-control roots that must never be a merge target,
+/// regardless of whether they exist on disk when the check runs.
+///
+/// Existence-independent: `configure_host_sandbox` only protects the live
+/// paths it can `try_exists` at assembly time, so a `.soyo/local` deleted (or
+/// never yet created) on the host would otherwise become mergeable — exactly
+/// the persistent-merge hole (`G-05`). The namespace reservation is part of
+/// the product contract, so the guard is unconditional.
+pub(crate) const PROJECT_CONTROL_SEGMENTS: [&str; 2] = [".soyo/local", ".saya/local"];
+
+pub(crate) fn is_workspace_project_control_path(workspace: &Path, path: &Path) -> bool {
+    PROJECT_CONTROL_SEGMENTS.iter().any(|segment| {
+        let root = workspace.join(segment);
+        path.starts_with(&root) || root.starts_with(path)
+    })
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Effect {
@@ -1255,6 +1272,9 @@ impl Policy {
             if is_repository_control_path(path) {
                 return decision(Decision::Deny, "repository_control_data");
             }
+            if is_workspace_project_control_path(&self.workspace, path) {
+                return decision(Decision::Deny, "host_managed_resource");
+            }
             match self.host_protected.read() {
                 Ok(protected) if !protected.iter().any(|root| path.starts_with(root)) => {}
                 _ => return decision(Decision::Deny, "host_managed_resource"),
@@ -1269,6 +1289,9 @@ impl Policy {
             for path in paths {
                 if is_repository_control_path(path) {
                     return decision(Decision::Deny, "repository_control_data");
+                }
+                if is_workspace_project_control_path(&self.workspace, path) {
+                    return decision(Decision::Deny, "host_managed_resource");
                 }
                 match self.host_protected.read() {
                     Ok(protected) if !protected.iter().any(|root| path.starts_with(root)) => {}

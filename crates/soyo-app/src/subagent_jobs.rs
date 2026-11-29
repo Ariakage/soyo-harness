@@ -226,8 +226,8 @@ pub async fn merge(
         ));
     }
     let limits = subagent_limits(config)?;
+    let protected = persistent_protected_paths(config, &job)?;
     let policy = Policy::new(&job.parent_workspace, config.permissions.clone())?;
-    let protected = policy.protected_paths()?;
     let roots = policy.roots().to_vec();
     let workspace = persistence.reopen(task.id, &job)?;
     match workspace.merge_into_parent(paths.as_deref(), &roots, &protected, &limits)? {
@@ -738,13 +738,16 @@ pub async fn run_subagent_once(
         let id = task.id.0.to_string();
         // A manifest failure must not erase a completed Run's outcome; the
         // operator can re-run `subagent diff` to see the underlying limit
-        // error.
+        // error. The protected-set recomputation is part of that manifest
+        // path, so its failure degrades to the empty manifest outcome exactly
+        // like a scan error instead of failing the attempt's record.
         let (changed_files, conflicts) =
             if job.isolation == SubagentIsolation::Isolated && !job.discarded {
-                let policy = Policy::new(&job.parent_workspace, config.permissions.clone())?;
-                let protected = policy.protected_paths()?;
-                let limits = subagent_limits(config)?;
-                match workspace.compute_diff(&id, &protected, false, &limits) {
+                let scan = persistent_protected_paths(config, &job).and_then(|protected| {
+                    let limits = subagent_limits(config)?;
+                    workspace.compute_diff(&id, &protected, false, &limits)
+                });
+                match scan {
                     Ok(report) => {
                         let conflicts = report
                             .changed_files
