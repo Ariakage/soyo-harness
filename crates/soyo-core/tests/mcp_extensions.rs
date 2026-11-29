@@ -67,6 +67,16 @@ struct ServerCfg {
     tasks_status: String,
     /// Hang without replying to `tasks/get` (timeout test).
     tasks_get_hangs: bool,
+    /// Optional verbatim `result` object served for `completed` tasks. When
+    /// unset, the mock serves a payload sized just above the client
+    /// projection budget so tests exercise the bounded path by default.
+    tasks_result: Option<Value>,
+    /// Optional verbatim `inputRequests` object served for `input_required`
+    /// tasks (replaces the default single-entry fixture).
+    tasks_input_requests: Option<Value>,
+    /// Serve the tasks protocol (`tools/call` CreateTaskResult, `tasks/*`)
+    /// even without advertising the extension — a misbehaving server.
+    serve_tasks: bool,
 }
 
 impl Default for ServerCfg {
@@ -81,6 +91,9 @@ impl Default for ServerCfg {
             tasks_id: "task-abc".into(),
             tasks_status: "working".into(),
             tasks_get_hangs: false,
+            tasks_result: None,
+            tasks_input_requests: None,
+            serve_tasks: false,
         }
     }
 }
@@ -109,11 +122,12 @@ async fn spawn_mock_with_elicit(
 }
 
 async fn spawn_mock_with_options(
-    cfg: ServerCfg,
+    mut cfg: ServerCfg,
     limits: McpLimits,
     elicit: Option<Arc<dyn McpElicitationHandler>>,
     tasks_enabled: bool,
 ) -> (McpClient, MockStdio) {
+    cfg.serve_tasks = cfg.serve_tasks || cfg.advertise_tasks;
     let (client, server) = tokio::io::duplex(2 * 1024 * 1024);
     let (cr, cw) = tokio::io::split(client);
     let (sr, mut sw) = tokio::io::split(server);
@@ -143,6 +157,8 @@ async fn spawn_mock_with_options(
         };
         let tasks_id = cfg.tasks_id.clone();
         let tasks_status = cfg.tasks_status.clone();
+        let tasks_result = cfg.tasks_result.clone();
+        let tasks_input_requests = cfg.tasks_input_requests.clone();
         loop {
             let out: Option<Value> = tokio::select! {
                 line = lines.next_line() => {
@@ -310,7 +326,7 @@ async fn spawn_mock_with_options(
                             }))
                         }
                         "tools/list" => {
-                            let tools = if cfg.advertise_tasks {
+                            let tools = if cfg.serve_tasks {
                                 json!([{
                                     "name": "create_report",
                                     "description": "start a long-running report task",
@@ -321,7 +337,7 @@ async fn spawn_mock_with_options(
                             };
                             Some(json!({"jsonrpc":"2.0","id":id,"result":{"tools": tools}}))
                         }
-                        "tools/call" if cfg.advertise_tasks => {
+                        "tools/call" if cfg.serve_tasks => {
                             // Server materializes a SEP-2663 task instead of a final result.
                             Some(json!({
                                 "jsonrpc": "2.0",
@@ -337,7 +353,7 @@ async fn spawn_mock_with_options(
                                 }
                             }))
                         }
-                        "tasks/get" if cfg.advertise_tasks && !cfg.tasks_get_hangs => {
+                        "tasks/get" if cfg.serve_tasks && !cfg.tasks_get_hangs => {
                             let status = tasks_status.as_str();
                             let mut body = json!({
                                 "resultType": "complete",
@@ -350,17 +366,26 @@ async fn spawn_mock_with_options(
                             });
                             match status {
                                 "input_required" => {
-                                    body["inputRequests"] = json!({
+                                    body["inputRequests"] = tasks_input_requests.clone().unwrap_or_else(|| json!({
                                         "elic-1": {
-                                            "method": "roots/list"
+                                            "method": "elicitation/create",
+                                            "params": {
+                                                "mode": "form",
+                                                "message": "Confirm report delivery?",
+                                                "requestedSchema": {
+                                                    "type": "object",
+                                                    "properties": {"confirm": {"type": "boolean"}}
+                                                }
+                                            }
                                         }
-                                    });
+                                    }));
                                 }
                                 "completed" => {
-                                    body["result"] = json!({
+                                    body["result"] = tasks_result.clone().unwrap_or_else(|| json!({
                                         "content": [{"type": "text", "text": "task finished"}],
-                                        "isError": false
-                                    });
+                                        "isError": false,
+                                        "entries": (0..300).map(|index| format!("entry-{index}-{}", "y".repeat(1000))).collect::<Vec<_>>()
+                                    }));
                                 }
                                 "failed" => {
                                     body["error"] = json!({
@@ -372,11 +397,11 @@ async fn spawn_mock_with_options(
                             }
                             Some(json!({"jsonrpc": "2.0", "id": id, "result": body}))
                         }
-                        "tasks/get" if cfg.advertise_tasks && cfg.tasks_get_hangs => {
+                        "tasks/get" if cfg.serve_tasks && cfg.tasks_get_hangs => {
                             // No reply: the client-side timeout is under test.
                             None
                         }
-                        "tasks/cancel" | "tasks/update" if cfg.advertise_tasks => {
+                        "tasks/cancel" | "tasks/update" if cfg.serve_tasks => {
                             Some(json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
@@ -860,6 +885,48 @@ impl Model for CapModel {
     }
 }
 
+/// Scripted execution model: emits one fixed sequence of tool calls (each
+/// `(call_id, name, arguments)`), then a final assistant text. Records the
+/// tool names it was offered on every request.
+struct ScriptModel {
+    steps: Vec<(String, String, String)>,
+    seen_tools: Mutex<Vec<Vec<String>>>,
+    calls: AtomicUsize,
+}
+impl Model for ScriptModel {
+    fn start<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        _: &'a dyn Cancellation,
+    ) -> Operation<'a, Box<dyn ModelStream>> {
+        Box::pin(async move {
+            if request.purpose != soyo_core::contract::ModelPurpose::Execution {
+                return Ok(Box::new(OneShot(Some(ModelUpdate::Finished {
+                    items: vec![HistoryItem::AssistantText(
+                        r#"{"decision":"allow","reason":"fixture allows the operation"}"#.into(),
+                    )],
+                    usage: None,
+                }))) as Box<dyn ModelStream>);
+            }
+            let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+            self.seen_tools.lock().unwrap().push(names);
+            let step = self.calls.fetch_add(1, Ordering::SeqCst);
+            let items = match self.steps.get(step) {
+                Some((call_id, name, arguments)) => vec![HistoryItem::ToolCall(ToolCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                })],
+                None => vec![HistoryItem::AssistantText("done".into())],
+            };
+            Ok(
+                Box::new(OneShot(Some(ModelUpdate::Finished { items, usage: None })))
+                    as Box<dyn ModelStream>,
+            )
+        })
+    }
+}
+
 struct ApproveAll;
 impl soyo_core::runtime::ApprovalHandler for ApproveAll {
     fn confirm<'a>(
@@ -1170,7 +1237,7 @@ async fn tasks_get_projects_status_and_input_requests() {
                 assert_eq!(proj.answerable_keys, vec!["elic-1".to_string()]);
                 assert_eq!(proj.info.input_requests.len(), 1);
                 assert_eq!(proj.info.input_requests[0].key, "elic-1");
-                assert_eq!(proj.info.input_requests[0].method, "roots/list");
+                assert_eq!(proj.info.input_requests[0].method, "elicitation/create");
             }
             "completed" => {
                 assert!(proj.info.result.is_some());
@@ -1419,6 +1486,222 @@ async fn runtime_task_tools_only_register_when_opt_in_and_advertised() {
     }
 }
 
+/// G-15 regression: `mcp_cancel_task`/`mcp_respond_task` must survive the
+/// real dispatch chain. Before the fix, `Operation::registered` rejected
+/// every built-in `ExternalUnknown` tool, so the D-104 write path died with
+/// `invalid_args` in any mode; this test drives both tools through the
+/// dispatcher with opt-in on and a tasks-capable server, and a third case
+/// proves the dispatch authorization chain rejects them under PLAN.
+#[tokio::test]
+async fn runtime_task_write_tools_dispatch_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(dir.path()).unwrap();
+    let script = workspace.join("mcp_tasks_dispatch.py");
+    std::fs::write(&script, RUNTIME_MCP_TASKS_SCRIPT).unwrap();
+
+    let build = |steps: Vec<(String, String, String)>, mode: WorkMode| {
+        let model = Arc::new(ScriptModel {
+            steps,
+            seen_tools: Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        });
+        let session = Session {
+            id: SessionId::new(),
+            workspace: workspace.clone(),
+            work_mode: mode,
+            profile: "fixture".into(),
+            protocol: ModelProtocol::ChatCompletions,
+            model: "fixture".into(),
+            history: Vec::new(),
+        };
+        let setup = RuntimeSetup {
+            run: Run {
+                id: RunId::new(),
+                session_id: session.id,
+                work_mode: mode,
+                permissions: PermissionMode::Auto,
+            },
+            model: model.clone(),
+            store: Arc::new(MemoryStore::default()),
+            policy: Arc::new(Policy::new(&workspace, PermissionConfig::default()).unwrap()),
+            files: Arc::new(ReadTools::new(&workspace, &[], false, ReadLimits::default()).unwrap()),
+            cancellation: Arc::new(Never),
+            review: ReviewConfig::new("fixture".into()),
+            exec: ExecConfig {
+                environment: Environment::from_pairs(std::env::vars_os()),
+                ..ExecConfig::default()
+            },
+            preauthorizations: Preauthorizations::default(),
+            known_secrets: Vec::new(),
+            summary: "mcp-tasks-dispatch".into(),
+            confirmation: Some(Arc::new(ApproveAll)),
+            limits: RuntimeLimits {
+                active_time: Duration::from_secs(30),
+                model_connect: Duration::from_secs(3),
+                model_idle: Duration::from_secs(3),
+                model_total: Duration::from_secs(3),
+                tool_timeout: Duration::from_secs(5),
+                ..RuntimeLimits::default()
+            },
+        };
+        (model, session, setup)
+    };
+    let settings = || McpSettings {
+        tasks: soyo_core::mcp::config::McpTasksSettings { enabled: true },
+        servers: BTreeMap::from([(
+            "tasksrv".into(),
+            McpServerSettings {
+                enabled: true,
+                transport: McpTransportSettings::Stdio(StdioMcpSettings {
+                    argv: vec![
+                        "python3".into(),
+                        "-u".into(),
+                        script.to_string_lossy().into(),
+                    ],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                    env_credential_refs: BTreeMap::new(),
+                }),
+                read_only_tools: BTreeSet::new(),
+                eager_tools: BTreeSet::new(),
+                tool_examples: BTreeMap::new(),
+                limits: McpLimitSettings::default(),
+            },
+        )]),
+        ..McpSettings::default()
+    };
+    let assemble = |setup: RuntimeSetup| {
+        let mut sandbox = SandboxPolicy::workspace(workspace.clone());
+        sandbox.backend = BackendKind::Host;
+        sandbox.protected_paths.clear();
+        AgentRuntime::new(setup)
+            .unwrap()
+            .with_execution_settings(sandbox, None)
+            .unwrap()
+            .with_mcp_settings(
+                settings(),
+                Environment::from_pairs(std::env::vars_os()),
+                None,
+                Arc::new(SecretRegistry::default()),
+                None,
+            )
+            .unwrap()
+    };
+
+    // WORK mode: both write tools execute against the server.
+    let (model, session, setup) = build(
+        vec![
+            (
+                "t1".into(),
+                "mcp_cancel_task".into(),
+                json!({"server": "tasksrv", "task_id": "task-fixture"}).to_string(),
+            ),
+            (
+                "t2".into(),
+                "mcp_respond_task".into(),
+                json!({
+                    "server": "tasksrv",
+                    "task_id": "task-fixture",
+                    "input_responses": {"elic-1": {"action": "accept", "content": {"confirm": true}}}
+                })
+                .to_string(),
+            ),
+        ],
+        WorkMode::Work,
+    );
+    let mut runtime = assemble(setup);
+    let mut session_mut = session;
+    let res = runtime.run(&mut session_mut).await.unwrap();
+    assert_eq!(res.status, RunStatus::Completed, "result: {res:?}");
+    let history = serde_json::to_string(&session_mut.history).unwrap();
+    assert!(
+        !history.contains("invalid_args"),
+        "write tools must not die in dispatch authorization: {history}"
+    );
+    assert!(
+        history.contains("\"cancelled\":true"),
+        "cancel result missing from history: {history}"
+    );
+    assert!(
+        history.contains("\"responded\":true"),
+        "respond result missing from history: {history}"
+    );
+    // The model was offered all three task tools.
+    let offered = model.seen_tools.lock().unwrap()[0].clone();
+    for name in ["mcp_get_task", "mcp_cancel_task", "mcp_respond_task"] {
+        assert!(offered.iter().any(|t| t == name), "missing {name}");
+    }
+
+    // Auto-mode dispatch continues to pass when the server narrows
+    // `read_only_tools` — capability-tool effects come from the host table,
+    // not from per-server tool classification.
+    let settings_ro = || {
+        let mut value = settings();
+        value.servers.get_mut("tasksrv").unwrap().read_only_tools =
+            BTreeSet::from(["nonexistent".to_string()]);
+        value
+    };
+    let (model_ro, session_ro, setup_ro) = build(
+        vec![(
+            "r1".into(),
+            "mcp_cancel_task".into(),
+            json!({"server": "tasksrv", "task_id": "task-fixture"}).to_string(),
+        )],
+        WorkMode::Work,
+    );
+    let mut sandbox_ro = SandboxPolicy::workspace(workspace.clone());
+    sandbox_ro.backend = BackendKind::Host;
+    sandbox_ro.protected_paths.clear();
+    let mut runtime_ro = AgentRuntime::new(setup_ro)
+        .unwrap()
+        .with_execution_settings(sandbox_ro, None)
+        .unwrap()
+        .with_mcp_settings(
+            settings_ro(),
+            Environment::from_pairs(std::env::vars_os()),
+            None,
+            Arc::new(SecretRegistry::default()),
+            None,
+        )
+        .unwrap();
+    let mut session_ro_mut = session_ro;
+    let res_ro = runtime_ro.run(&mut session_ro_mut).await.unwrap();
+    let history_ro = serde_json::to_string(&session_ro_mut.history).unwrap();
+    assert!(
+        history_ro.contains("\"cancelled\":true"),
+        "read_only_tools must not demote the write path: {history_ro}"
+    );
+    let _ = (model_ro, res_ro);
+
+    // PLAN mode: the write tools are never offered and never executed.
+    let (model2, session2, setup2) = build(
+        vec![(
+            "p1".into(),
+            "mcp_cancel_task".into(),
+            json!({"server": "tasksrv", "task_id": "task-fixture"}).to_string(),
+        )],
+        WorkMode::Plan,
+    );
+    let mut runtime2 = assemble(setup2);
+    let mut session2_mut = session2;
+    let res2 = runtime2.run(&mut session2_mut).await.unwrap();
+    let history2 = serde_json::to_string(&session2_mut.history).unwrap();
+    assert!(
+        !history2.contains("\"cancelled\":true"),
+        "PLAN must never execute the write path: {history2}"
+    );
+    let offered2 = &model2.seen_tools.lock().unwrap()[0];
+    assert!(
+        !offered2.iter().any(|t| t == "mcp_cancel_task"),
+        "PLAN must not offer mcp_cancel_task: {offered2:?}"
+    );
+    assert!(
+        !offered2.iter().any(|t| t == "mcp_respond_task"),
+        "PLAN must not offer mcp_respond_task: {offered2:?}"
+    );
+    let _ = res2;
+}
+
 const RUNTIME_MCP_TASKS_SCRIPT: &str = r#"#!/usr/bin/env python3
 import json, sys
 
@@ -1427,6 +1710,14 @@ TASKS_ADVERTISED = True
 CAPS = {"tools": {"listChanged": False}}
 if TASKS_ADVERTISED:
     CAPS["extensions"] = {"io.modelcontextprotocol/tasks": {}}
+
+TASK_BASE = {
+    "taskId": "task-fixture",
+    "createdAt": "2026-11-29T00:00:00Z",
+    "lastUpdatedAt": "2026-11-29T00:00:01Z",
+    "ttlMs": 300000,
+    "pollIntervalMs": 500
+}
 
 for line in sys.stdin:
     line = line.strip()
@@ -1453,6 +1744,27 @@ for line in sys.stdin:
         }
     elif m == "tools/list":
         res = {"resultType": "complete", "tools": [], "ttlMs": 0, "cacheScope": "private"}
+    elif m == "tasks/get":
+        res = dict(TASK_BASE)
+        res["resultType"] = "complete"
+        res["status"] = "input_required"
+        res["inputRequests"] = {
+            "elic-1": {
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form",
+                    "message": "Confirm report delivery?",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {"confirm": {"type": "boolean"}}
+                    }
+                }
+            }
+        }
+    elif m == "tasks/cancel":
+        res = {"resultType": "complete"}
+    elif m == "tasks/update":
+        res = {"resultType": "complete"}
     else:
         res = {}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
