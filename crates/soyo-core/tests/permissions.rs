@@ -584,3 +584,212 @@ fn repository_control_paths_are_denied_in_every_mode() -> Result<(), Box<dyn std
     }
     Ok(())
 }
+
+#[test]
+fn project_control_paths_are_denied_independent_of_host_registration()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `G-05`: `.soyo/local` / `.saya/local` must never be a merge target or
+    // file target even when nothing registered them as protected — the guard
+    // is existence-independent, so a deleted or not-yet-created project
+    // control directory cannot become mergeable.
+    let root = support::temp_workspace()?;
+    let policy = empty(root.path())?;
+    assert!(policy.protected_paths()?.is_empty());
+    for target in [
+        ".soyo/local/config.toml",
+        ".saya/local/instructions.md",
+        ".soyo/local",
+    ] {
+        std::fs::create_dir_all(root.path().join(target).parent().ok_or("parent")?)?;
+        let operation = Operation::file(root.path(), "write_file", Path::new(target))?;
+        for permission in [
+            PermissionMode::Auto,
+            PermissionMode::Manual,
+            PermissionMode::Bypass,
+        ] {
+            let result = policy.evaluate(WorkMode::Work, permission, &operation);
+            assert_eq!(
+                (result.decision, result.reason),
+                (Decision::Deny, "host_managed_resource"),
+                "{target} {permission:?}"
+            );
+        }
+        // Merge targets are host-resolved absolute paths in production (the
+        // workspace is canonicalized when the policy opens), so the test
+        // constructs them canonical the same way.
+        let merge = Operation::subagent_merge(
+            vec![root.path().canonicalize()?.join(target)],
+            "test-binding".into(),
+            serde_json::json!({}),
+        )?;
+        let result = policy.evaluate(WorkMode::Work, PermissionMode::Bypass, &merge);
+        assert_eq!(
+            (result.decision, result.reason),
+            (Decision::Deny, "host_managed_resource"),
+            "merge {target}"
+        );
+    }
+    // Neighboring lookalike paths stay ordinary file targets.
+    for target in [
+        ".soyo/config.toml",
+        ".soyo-local notes.txt",
+        "local/file.txt",
+    ] {
+        if let Some(parent) = Path::new(target).parent()
+            && parent != Path::new("")
+        {
+            std::fs::create_dir_all(root.path().join(parent))?;
+        }
+        let operation = Operation::file(root.path(), "write_file", Path::new(target))?;
+        assert_ne!(
+            policy
+                .evaluate(WorkMode::Work, PermissionMode::Auto, &operation)
+                .decision,
+            Decision::Deny,
+            "{target}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_snapshot_roundtrip_preserves_rules_and_monotonic_narrowing()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `G-06`: capture at spawn and worker-side restore must rebuild exactly
+    // the boundary the parent held — rules in order, narrowed roots, and the
+    // bypass-containment flag — rather than the raw config compilation.
+    let parent = support::temp_workspace()?;
+    std::fs::create_dir_all(parent.path().join("src/secrets"))?;
+    std::fs::create_dir_all(parent.path().join("src/sub"))?;
+    let config = PermissionConfig::from_toml(&format!(
+        r#"[[rules]]
+effect = "deny"
+path_glob = "{}/src/secrets/**"
+"#,
+        parent.path().display()
+    ))?;
+    let top = Policy::new(parent.path(), config)?;
+    // Derive the depth-1 child exactly like the live chain does, narrowed to
+    // the `src` subtree. The copy layout mirrors the parent's.
+    let scratch_a = support::temp_workspace()?;
+    std::fs::create_dir_all(scratch_a.path().join("src/secrets"))?;
+    std::fs::create_dir_all(scratch_a.path().join("src/sub"))?;
+    let depth_one =
+        top.derive_for_subagent(scratch_a.path(), true, &[Path::new("src").into()], &[])?;
+    let scratch_a_canon = scratch_a.path().canonicalize()?;
+    assert_eq!(
+        depth_one.roots(),
+        &[scratch_a_canon.join("src").canonicalize()?],
+        "depth-1 narrowing must confine roots to the copied subtree"
+    );
+    let snapshot = depth_one.snapshot_for_subagent(&scratch_a_canon, &[])?;
+    assert!(snapshot.enforce_roots_in_bypass);
+    assert!(!snapshot.rules.is_empty());
+
+    // Restore in a fresh process context: the narrowed root set must come back
+    // exactly, not the workspace root a raw recompile would produce.
+    let restored = Policy::restore_for_subagent(&scratch_a_canon, &snapshot)?;
+    assert_eq!(
+        restored.roots(),
+        depth_one.roots(),
+        "restored parent roots must match the spawn-time narrowing"
+    );
+    // Derive the depth-2 grandchild one hop further down.
+    let scratch_b = support::temp_workspace()?;
+    std::fs::create_dir_all(scratch_b.path().join("src/secrets"))?;
+    std::fs::create_dir_all(scratch_b.path().join("src/sub"))?;
+    let scratch_b_canon = scratch_b.path().canonicalize()?;
+    let grandchild = restored.derive_for_subagent(
+        &scratch_b_canon,
+        true,
+        &[Path::new("src/sub").into()],
+        &[],
+    )?;
+    assert_eq!(
+        grandchild.roots(),
+        &[scratch_b_canon.join("src/sub").canonicalize()?],
+        "depth-2 narrowing must recompose hop by hop instead of resetting to the full copy"
+    );
+    // Root containment stays enforced in Bypass even inside the copy.
+    let escape = Operation::file(&scratch_b_canon, "write_file", Path::new("src/other.txt"))?;
+    assert_eq!(
+        grandchild
+            .evaluate(WorkMode::Work, PermissionMode::Bypass, &escape)
+            .reason,
+        "outside_roots"
+    );
+    // The deny rule must have been remapped into the depth-2 copy — the exact
+    // invariant the raw-config rebuild used to drop (`G-06`). The narrowed
+    // root keeps the target inside scope, so the denial is the *rule's*, not
+    // mere root containment. Note: `src/secrets` is outside the `src/sub`
+    // narrowing, so exercise the unnarrowed sibling where the rule's remap is
+    // the decisive layer.
+    let unnarrowed = restored.derive_for_subagent(&scratch_b_canon, true, &[], &[])?;
+    assert_eq!(
+        unnarrowed.roots(),
+        &[scratch_b_canon.join("src").canonicalize()?],
+        "unnarrowed depth-2 inherits the parent's narrowed roots remapped, never the full copy"
+    );
+    let denied = Operation::file(
+        &scratch_b_canon,
+        "write_file",
+        Path::new("src/secrets/key.pem"),
+    )?;
+    let decision = unnarrowed.evaluate(WorkMode::Work, PermissionMode::Auto, &denied);
+    assert_eq!(
+        (decision.decision, decision.reason),
+        (Decision::Deny, "explicit_deny"),
+        "the parent deny rule must remap into the depth-2 copy"
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_snapshot_restore_fails_closed_on_glob_identity_drift()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `G-06` tamper/drift resistance: a snapshot whose stored normalized glob
+    // no longer matches what the rule fragment compiles to must fail closed
+    // rather than silently re-anchor the boundary.
+    let parent = support::temp_workspace()?;
+    std::fs::create_dir_all(parent.path().join("secrets"))?;
+    let config = PermissionConfig::from_toml(&format!(
+        r#"[[rules]]
+effect = "deny"
+path_glob = "{}/secrets/**"
+"#,
+        parent.path().display()
+    ))?;
+    let policy = Policy::new(parent.path(), config)?;
+    let mut snapshot = policy.snapshot_for_subagent(parent.path(), &[])?;
+    assert!(Policy::restore_for_subagent(parent.path(), &snapshot).is_ok());
+    snapshot.normalized_globs[0] = Some("/elsewhere/secrets/**".into());
+    assert!(Policy::restore_for_subagent(parent.path(), &snapshot).is_err());
+    Ok(())
+}
+
+#[test]
+fn policy_snapshot_records_workspace_protected_paths() -> Result<(), Box<dyn std::error::Error>> {
+    // `G-05`/`G-06`: host-protected paths inside the parent workspace (the
+    // project-control directories) survive in the snapshot so the child copy
+    // keeps them protected even if the host path is moved or deleted later.
+    let parent = support::temp_workspace()?;
+    let parent_canon = parent.path().canonicalize()?;
+    let control = parent_canon.join(".soyo/local");
+    std::fs::create_dir_all(&control)?;
+    let policy = empty(parent.path())?;
+    let snapshot = policy.snapshot_for_subagent(&parent_canon, &[control.clone()])?;
+    assert!(
+        snapshot
+            .protected_paths
+            .iter()
+            .any(|path| control.starts_with(path) || path.starts_with(&control)),
+        "the project-control path must be recorded: {:?}",
+        snapshot.protected_paths
+    );
+    // Paths outside the parent workspace are not captured: they are host
+    // facts recomputed at worker time, not workspace-boundary facts.
+    let outside = support::temp_workspace()?;
+    let snapshot = policy.snapshot_for_subagent(&parent_canon, &[outside.path().to_path_buf()])?;
+    assert!(snapshot.protected_paths.is_empty());
+    Ok(())
+}

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     contract::{BoundaryError, ErrorInfo, SessionId, Usage, error_codes},
+    permissions::SubagentPolicySnapshot,
     task_queue::{TaskId, TaskRecord, TaskRunKind, TaskStatus, TaskStore},
     text,
 };
@@ -96,6 +97,11 @@ pub struct PersistentSubagentJob {
     /// The isolated workspace was removed after merge or explicit discard.
     #[serde(default)]
     pub discarded: bool,
+    /// Parent policy facts captured at spawn (`G-06`/`D-109`). `None` only for
+    /// jobs written before the snapshot existed; those fail closed at the
+    /// worker instead of being silently widened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_snapshot: Option<SubagentPolicySnapshot>,
 }
 
 impl PersistentSubagentJob {
@@ -158,11 +164,27 @@ impl PersistentSubagentJob {
         for conflict in &self.conflicts {
             validate_relative_workspace_path(&conflict.path)?;
         }
+        if let Some(snapshot) = &self.policy_snapshot {
+            snapshot.validate()?;
+        }
         Ok(())
     }
 
     /// Subagent-state projection for `subagent_status`.
     pub fn state(&self, task: &TaskRecord) -> SubagentState {
+        // States that still need the operator's or a worker's attention always
+        // dominate the merge/discard bookkeeping: a job adopted through a
+        // merge and then requeued is running a new generation, and a merged
+        // job that is still waiting for resolution has not been resolved.
+        match task.status {
+            TaskStatus::Queued | TaskStatus::Running | TaskStatus::Paused => {
+                return SubagentState::Running;
+            }
+            TaskStatus::Blocked | TaskStatus::WaitingUnknown => {
+                return SubagentState::NeedsConfirmation;
+            }
+            _ => {}
+        }
         // A merged job may also have discarded its workspace; report the merge
         // so the receipt stays visible.
         if self.merged {
@@ -655,6 +677,7 @@ mod tests {
             tool_calls: 0,
             merged: false,
             discarded: false,
+            policy_snapshot: None,
         }
     }
 

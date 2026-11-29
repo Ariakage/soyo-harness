@@ -273,6 +273,19 @@ pub async fn spawn_persistent_job(
         .iter()
         .filter_map(|path| path.to_str().map(ToOwned::to_owned))
         .collect::<Vec<_>>();
+    // Capture the exact policy facts the spawning parent held (`G-06`): the
+    // worker must never recompile this boundary from raw configuration,
+    // because that would drop every intermediate narrowing and every deny-rule
+    // remapping accumulated down the delegation chain.
+    let policy_snapshot =
+        match parent_policy.snapshot_for_subagent(&workspace.parent_workspace, extra_protected) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let _ = workspace.cleanup();
+                let _ = persistence.remove_job_dir(task_id);
+                return Err(error);
+            }
+        };
     let job = PersistentSubagentJob {
         parent_session_id,
         parent_workspace: workspace.parent_workspace.clone(),
@@ -297,8 +310,9 @@ pub async fn spawn_persistent_job(
         tool_calls: 0,
         merged: false,
         discarded: false,
+        policy_snapshot: Some(policy_snapshot),
     };
-    let record = TaskRecord::new_subagent_with_id(
+    let record = match TaskRecord::new_subagent_with_id(
         TaskSeed {
             session_id: parent_session_id,
             workspace: workspace.parent_workspace.clone(),

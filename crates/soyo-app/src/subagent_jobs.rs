@@ -154,10 +154,35 @@ pub async fn diff(
         ));
     }
     let limits = subagent_limits(config)?;
-    let policy = Policy::new(&job.parent_workspace, config.permissions.clone())?;
-    let protected = policy.protected_paths()?;
+    // The CLI diff runs without a live parent runtime, so the protected set
+    // must be recomputed the same way the run-time assembly builds it; a bare
+    // `Policy::new` would scan with an empty protection set and present
+    // project-control paths as ordinary changes (`G-05`).
+    let protected = persistent_protected_paths(config, &job)?;
     let workspace = persistence.reopen(task.id, &job)?;
     workspace.compute_diff(raw, &protected, include_patch, &limits)
+}
+
+/// Effective protected-path set for persistent-job diff/merge surfaces: the
+/// host-current recomputation unioned with whatever the spawn-time snapshot
+/// recorded inside the parent workspace, so a project-control directory that
+/// existed at spawn but is gone now still cannot become a merge target.
+fn persistent_protected_paths(
+    config: &soyo_core::config::Config,
+    job: &PersistentSubagentJob,
+) -> Result<Vec<PathBuf>, BoundaryError> {
+    let mut protected = host_protected_paths(config, &job.parent_workspace)
+        .map_err(|error| failure("sandbox_prepare_failed", &error.to_string()))?;
+    if let Some(snapshot) = &job.policy_snapshot {
+        for path in &snapshot.protected_paths {
+            if !protected.contains(path) {
+                protected.push(path.clone());
+            }
+        }
+    }
+    protected.sort();
+    protected.dedup();
+    Ok(protected)
 }
 
 /// Result of one operator-driven merge.
@@ -398,18 +423,38 @@ fn build_child_runtime(
     let router =
         Arc::new(ProfileRouter::new(task.profile.clone(), models)?.with_routing(routing.clone()));
 
-    let parent_policy = Policy::new(&job.parent_workspace, config.permissions.clone())?;
+    // Restore the exact boundary the spawning parent held (`G-06`/`D-109`).
+    // Rebuilding from raw configuration would silently drop every intermediate
+    // narrowing and every deny-rule remapping down the delegation chain, so a
+    // missing or drifting snapshot fails closed instead of falling back.
+    let snapshot = job.policy_snapshot.as_ref().ok_or_else(|| {
+        failure(
+            "invalid_task",
+            "persistent subagent predates the stored policy snapshot; cancel and respawn it",
+        )
+    })?;
+    let parent_policy = Policy::restore_for_subagent(&job.parent_workspace, snapshot)?;
     let (mut sandbox, broker) = config
         .sandbox
         .resolve_with_environment(&job.parent_workspace, config.environment())?;
     configure_host_sandbox(config, &job.parent_workspace, &mut sandbox)
         .map_err(|error| failure("sandbox_prepare_failed", &error.to_string()))?;
-    let mut extra_protected = parent_policy.protected_paths()?;
-    for path in &sandbox.protected_paths {
+    // The worker is a fresh process: nothing registered the runtime piecemeal
+    // protected paths here, so recompute the full host set the live path would
+    // hold (`G-05`) and union it with the spawn-time capture.
+    let mut extra_protected = crate::host_protected_paths(config, &job.parent_workspace)
+        .map_err(|error| failure("sandbox_prepare_failed", &error.to_string()))?;
+    for path in parent_policy
+        .protected_paths()?
+        .iter()
+        .chain(snapshot.protected_paths.iter())
+    {
         if !extra_protected.contains(path) {
             extra_protected.push(path.clone());
         }
     }
+    extra_protected.sort();
+    extra_protected.dedup();
     let allowed_rel_paths = job
         .allowed_paths
         .iter()

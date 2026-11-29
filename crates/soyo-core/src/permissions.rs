@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use globset::{GlobBuilder, GlobMatcher};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -61,14 +61,14 @@ pub(crate) fn has_exec_environment_override(arguments: &serde_json::Value) -> bo
         .is_some_and(|env| env.as_object().is_none_or(|values| !values.is_empty()))
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Effect {
     Allow,
     Ask,
     Deny,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RuleConfig {
     effect: Effect,
@@ -97,6 +97,107 @@ struct Rule {
     config: RuleConfig,
     normalized_glob: Option<String>,
     path: Option<GlobMatcher>,
+}
+
+/// Compact, serializable capture of the policy facts a durable child subagent
+/// needs so a background worker can rebuild exactly the bounds the parent
+/// held at spawn time (`D-109`/`D-110`).
+///
+/// Rules are stored as their original TOML fragments rather than the compiled
+/// form: `RuleConfig` carries exactly the user-facing fields, so snapshotting
+/// it loses nothing. `normalized_glob` is retained alongside so a worker can
+/// verify that recompiling on its own filesystem still binds the same path
+/// identity — a silently different resolution (renamed symlinked directories,
+/// differing case-insensitive canonicalization) must fail closed instead of
+/// widening or shifting the boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentPolicySnapshot {
+    /// Parent policy rules captured verbatim (pre-remapping), in evaluation
+    /// order. Rebuilding re-validates every entry exactly like `[permissions]`
+    /// loading does.
+    pub rules: Vec<serde_json::Value>,
+    /// Normalized absolutized glob per rule that carries one, in the same
+    /// order as `rules` (`None` entries for rules without a path glob).
+    pub normalized_globs: Vec<Option<String>>,
+    /// Effective resolved roots of the parent policy that live inside the
+    /// parent workspace, stored workspace-relative in order. This is the
+    /// capture of any `allowed_paths` narrowing accumulated up the chain —
+    /// restoring only the workspace root would silently re-widen the child
+    /// (`G-06`). An empty list means the workspace root itself.
+    pub workspace_roots: Vec<PathBuf>,
+    /// Effective resolved roots outside the parent workspace (explicit
+    /// additional roots), absolute. They are inherited as-is, exactly like
+    /// the live derivation does.
+    pub additional_roots: Vec<PathBuf>,
+    /// Absolute protected paths relevant to the parent workspace subtree,
+    /// captured at spawn. Restoring re-attaches them so the in-workspace
+    /// project-control paths (`.soyo/local`, `.saya/local`) stay protected in
+    /// the child copy even when they are later moved or deleted on the host.
+    pub protected_paths: Vec<PathBuf>,
+    /// Whether the parent already enforced root containment in Bypass; the
+    /// child can never drop this once set anywhere up the chain.
+    pub enforce_roots_in_bypass: bool,
+}
+
+const MAX_SNAPSHOT_RULES: usize = 256;
+const MAX_SNAPSHOT_PATHS: usize = 256;
+const MAX_SNAPSHOT_GLOB_BYTES: usize = 4096;
+
+impl SubagentPolicySnapshot {
+    /// Reject malformed durable snapshots before they are written or trusted.
+    /// Absolute paths are required everywhere; glob strings must stay within
+    /// the bounded size a policy compile would accept.
+    pub fn validate(&self) -> Result<(), BoundaryError> {
+        if self.rules.len() > MAX_SNAPSHOT_RULES
+            || self.normalized_globs.len() != self.rules.len()
+            || self.workspace_roots.len() > MAX_SNAPSHOT_PATHS
+            || self.additional_roots.len() > MAX_SNAPSHOT_PATHS
+            || self.protected_paths.len() > MAX_SNAPSHOT_PATHS
+        {
+            return Err(failure(
+                "invalid_config",
+                "stored subagent policy snapshot exceeds its limits",
+            ));
+        }
+        for glob in self.normalized_globs.iter().flatten() {
+            if glob.len() > MAX_SNAPSHOT_GLOB_BYTES {
+                return Err(failure(
+                    "invalid_config",
+                    "stored subagent policy snapshot glob exceeds its limit",
+                ));
+            }
+        }
+        for path in self
+            .additional_roots
+            .iter()
+            .chain(self.protected_paths.iter())
+        {
+            if !path.is_absolute() {
+                return Err(failure(
+                    "invalid_config",
+                    "stored subagent policy snapshot paths must be absolute",
+                ));
+            }
+        }
+        for rel in &self.workspace_roots {
+            if rel.is_absolute()
+                || rel.as_os_str().is_empty()
+                || rel.components().any(|component| {
+                    matches!(
+                        component,
+                        Component::ParentDir | Component::Prefix(_) | Component::RootDir
+                    )
+                })
+            {
+                return Err(failure(
+                    "invalid_config",
+                    "stored subagent workspace roots must be clean relative paths",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A verified operation, constructed from a tool name and resolved paths.
@@ -958,6 +1059,145 @@ impl Policy {
                 || !allowed_rel_paths.is_empty(),
         })
     }
+    /// Capture the policy facts a persistent child subagent must restore so a
+    /// background worker rebuilds exactly this boundary (`G-06`/`D-109`).
+    ///
+    /// `parent_workspace` is the durable parent anchor (the workspace the
+    /// stored job merges back into); rules are captured pre-remapping so the
+    /// restore path's `derive_for_subagent` composes narrowing one hop at a
+    /// time exactly like the live chain does. `extra_protected` carries the
+    /// host-side protected inputs the spawn already computed, so the snapshot
+    /// records the effective protected set rather than only the paths the
+    /// live policy happened to register.
+    pub fn snapshot_for_subagent(
+        &self,
+        parent_workspace: &Path,
+        extra_protected: &[PathBuf],
+    ) -> Result<SubagentPolicySnapshot, BoundaryError> {
+        let parent_workspace = std::fs::canonicalize(parent_workspace)
+            .map_err(|e| failure("invalid_path", e.to_string()))?;
+        let mut rules = Vec::with_capacity(self.rules.len());
+        let mut normalized_globs = Vec::with_capacity(self.rules.len());
+        for rule in &self.rules {
+            let value = serde_json::to_value(&rule.config)
+                .map_err(|_| failure("invalid_config", "permission rule cannot be captured"))?;
+            rules.push(value);
+            normalized_globs.push(rule.normalized_glob.clone());
+        }
+        let mut workspace_roots = Vec::new();
+        let mut additional_roots = Vec::new();
+        for root in &self.roots {
+            if *root == parent_workspace {
+                continue;
+            }
+            if let Ok(rel) = root.strip_prefix(&parent_workspace) {
+                workspace_roots.push(rel.to_path_buf());
+            } else {
+                additional_roots.push(root.clone());
+            }
+        }
+        let mut protected_paths = Vec::new();
+        for path in self.protected_paths()?.iter().chain(extra_protected.iter()) {
+            let normalized = crate::execution::normalize_path(path)?;
+            if normalized.starts_with(&parent_workspace) && !protected_paths.contains(&normalized) {
+                protected_paths.push(normalized);
+            }
+        }
+        protected_paths.sort();
+        let snapshot = SubagentPolicySnapshot {
+            rules,
+            normalized_globs,
+            workspace_roots,
+            additional_roots,
+            protected_paths,
+            enforce_roots_in_bypass: self.enforce_roots_in_bypass,
+        };
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+
+    /// Rebuild the stored parent policy for one persistent child attempt.
+    ///
+    /// Restoration never re-reads `[permissions]` config: the serialized rule
+    /// fragments are validated and compiled exactly like config rules, then
+    /// the compile-time normalized globs are compared against the stored
+    /// identities. Any drift — a rule glob that now resolves to a different
+    /// absolute path, or a stored additional root that no longer exists —
+    /// fails closed as `invalid_config`, because silently re-anchoring the
+    /// boundary could widen it beyond what the parent approved at spawn.
+    pub fn restore_for_subagent(
+        parent_workspace: &Path,
+        snapshot: &SubagentPolicySnapshot,
+    ) -> Result<Self, BoundaryError> {
+        snapshot.validate()?;
+        let parent_workspace = std::fs::canonicalize(parent_workspace)
+            .map_err(|e| failure("invalid_config", e.to_string()))?;
+        if !parent_workspace.is_dir() {
+            return Err(failure(
+                "invalid_config",
+                "stored subagent parent workspace must be a directory",
+            ));
+        }
+        let mut config = PermissionConfig {
+            additional_roots: snapshot.additional_roots.clone(),
+            rules: Vec::with_capacity(snapshot.rules.len()),
+        };
+        for raw in &snapshot.rules {
+            let rule: RuleConfig = serde_json::from_value(raw.clone())
+                .map_err(|_| failure("invalid_config", "stored permission rule is invalid"))?;
+            config.rules.push(rule);
+        }
+        let mut policy = Self::new(&parent_workspace, config)?;
+        for (rule, expected) in policy.rules.iter().zip(snapshot.normalized_globs.iter()) {
+            if &rule.normalized_glob != expected {
+                return Err(failure(
+                    "invalid_config",
+                    "stored permission rules no longer resolve to their captured identity",
+                ));
+            }
+        }
+        // Rebuild the exact effective root set captured at spawn: `Policy::new`
+        // only knows the workspace root plus additional roots, so the narrowed
+        // workspace-relative subtrees are re-anchored here. A captured entry
+        // that escapes the workspace or fails to resolve fails closed.
+        if !snapshot.workspace_roots.is_empty() {
+            let mut roots = Vec::with_capacity(snapshot.workspace_roots.len());
+            for rel in &snapshot.workspace_roots {
+                let resolved = crate::config::canonicalize_deepest(&parent_workspace.join(rel));
+                if !resolved.starts_with(&parent_workspace) {
+                    return Err(failure(
+                        "invalid_config",
+                        "stored workspace root escapes the parent workspace",
+                    ));
+                }
+                if !roots.contains(&resolved) {
+                    roots.push(resolved);
+                }
+            }
+            for root in snapshot.additional_roots.iter().cloned() {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            policy.roots = roots;
+        }
+        // Restore the spawn-time protected set for paths inside the parent
+        // workspace; the caller union host-current protected inputs on top.
+        let mut protected = Vec::new();
+        for path in &snapshot.protected_paths {
+            if path.starts_with(&parent_workspace) {
+                protected.push(path.clone());
+            }
+        }
+        if !protected.is_empty() {
+            policy.protect_host_paths(protected)?;
+        }
+        Ok(Self {
+            enforce_roots_in_bypass: snapshot.enforce_roots_in_bypass,
+            ..policy
+        })
+    }
+
     /// Return a copy that explicitly denies `exec` in every permission mode.
     pub fn with_exec_denied(mut self) -> Self {
         self.rules.push(Rule {
