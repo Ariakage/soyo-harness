@@ -2092,8 +2092,11 @@ fn delegated_goal_waits_when_the_subagent_outcome_is_unknown_and_never_replays()
         .spawn()
         .unwrap();
     // The gated model request proves the persistent child is running and the
-    // delegated step already links its task id.
-    requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    // delegated step already links its task id. The delegated chain nests the
+    // Goal CLI, the persistent subagent spawn and the child runtime startup
+    // before this request, so loaded CI runners need a much wider window than
+    // a direct in-process Goal run.
+    requests.recv_timeout(Duration::from_secs(30)).unwrap();
     let status =
         json_output(command(root.path(), home.path(), &config).args(["goal", "status", &goal_id]));
     let subagent_id = status["data"]["goal"]["steps"][0]["subagent_id"]
