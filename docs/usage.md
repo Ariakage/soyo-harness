@@ -116,12 +116,15 @@ soyo --config /path/to/config.toml subagent status SUBAGENT_ID
 soyo --config /path/to/config.toml subagent diff SUBAGENT_ID --no-patch
 soyo --config /path/to/config.toml subagent continue SUBAGENT_ID
 soyo --config /path/to/config.toml subagent merge SUBAGENT_ID
+soyo --config /path/to/config.toml subagent pause SUBAGENT_ID
+soyo --config /path/to/config.toml subagent resume SUBAGENT_ID
 soyo --config /path/to/config.toml subagent cancel SUBAGENT_ID --discard
+soyo --config /path/to/config.toml subagent reset SUBAGENT_ID
 soyo --config /path/to/config.toml subagent resolve SUBAGENT_ID --retry
 soyo --config /path/to/config.toml subagent recover
 ```
 
-`continue` 在持租约的 worker 中执行一次尝试（lease 心跳、pause/cancel 轮询）并把 summary、变更文件清单与冲突清单写回作业；同一作业的再次 `continue` 只有在显式 `resolve --retry` 重新排队后才可行。`merge` 始终以当前父工作区做三方 SHA-256 检测：父工作区在 fork 后改动过目标文件时整次合并零写入失败并列出冲突，默认成功后删除隔离工作区（`--keep-workspace` 保留）。`cancel --discard` 取消并清理；`resolve` 只处理 `waiting_unknown` 的作业，省略 `--retry` 时挂起等待外部输入——崩溃恢复绝不自动重放。完整边界见[受控子 Agent](subagents.md#持久子-agentd-110)。
+`continue` 在持租约的 worker 中执行一次尝试（lease 心跳、pause/cancel 轮询）并把 summary、变更文件清单与冲突清单写回作业；同一作业的再次 `continue` 只有在显式 `resolve --retry` 重新排队后才可行。`merge` 始终以当前父工作区做三方 SHA-256 检测：父工作区在 fork 后改动过目标文件时整次合并零写入失败并列出冲突，默认成功后删除隔离工作区（`--keep-workspace` 保留）；指向 `<ws>/.soyo/local`／`<ws>/.saya/local` 的写入在任何模式下都被拒绝。`cancel --discard` 取消并清理；`resolve` 处理 `waiting_unknown` 与带未知血统的 paused 作业，省略 `--retry` 时挂起等待外部输入——崩溃恢复绝不自动重放。`--retry` 还要求隔离副本不含未确认写入：副本内容须与 fork 基线或父工作区当前状态逐文件一致，否则重试被拒绝，操作者先 `diff` 检查，然后显式选择 `merge`（按审阅收养这些写入，`waiting_unknown`／`blocked` 作业也可 merge）或 `reset`（把副本整体重置为父工作区当前确认状态并重写基线，等同于重新 fork）；`reset` 在 `waiting_unknown`／`blocked` 以及中断结果已落库的 paused 状态可用。`pause` 暂停运行中的作业，但被中断尝试的结果从未记录时该作业不能 `resume` 重排——只能经同一道 `resolve` 门显式重排或 `cancel` 终结。`soyo task` 的 `pause`/`resume`/`cancel` 对持久子 Agent 行明确拒绝。完整边界见[受控子 Agent](subagents.md#持久子-agentd-110)。
 
 ## 原生隔离与 MCP
 
