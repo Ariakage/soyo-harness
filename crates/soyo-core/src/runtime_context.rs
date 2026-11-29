@@ -118,65 +118,144 @@ fn project_tool_result(result: &ToolResult, outputs: &[OutputMetadata]) -> ToolR
     }
 }
 
-// Reuse one bounded media snapshot across counting and dispatch. The first
-// element records whether File text extraction is active so toggling the
-// feature invalidates the cached projection.
-type MediaKey = (bool, Vec<(bool, Vec<String>)>);
+/// The distinct durable media references a history carries, order-independent.
+/// Compaction and retirement only ever *remove* history items, so the dispatch
+/// request's reference set is always a subset of the set prepared up front; a
+/// cache keyed on the superset therefore covers every later shape exactly when
+/// membership is compared as a set rather than as an exact key.
+fn media_references(history: &[HistoryItem]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for item in history {
+        match item {
+            HistoryItem::UserText(text) => out.extend(crate::media::text_references(text)),
+            HistoryItem::ToolResult { result, .. } => {
+                out.extend(result.media_refs.iter().cloned());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 struct ProjectedMediaCounter<'a> {
     runtime: &'a AgentRuntime,
     session_id: crate::contract::SessionId,
     media_capabilities: crate::config::MediaCapabilities,
     inner: Option<&'a dyn context_builder::RequestCounter>,
     file_text: Option<&'a crate::file_text::FileTextContext>,
-    snapshot: Mutex<Option<(MediaKey, std::sync::Arc<crate::media::MediaAttachments>)>>,
+    snapshot: std::sync::Arc<
+        Mutex<Option<(std::collections::BTreeSet<String>, std::sync::Arc<crate::media::MediaAttachments>)>>,
+    >,
 }
 impl ProjectedMediaCounter<'_> {
+    /// Attach the prepared media projection to one request.
+    ///
+    /// This never performs extraction itself: media loading includes blocking
+    /// filesystem I/O and the external `markitdown` conversion, which may run
+    /// for tens of seconds, while `attach` is also called inside the
+    /// synchronous token counter where the executor cannot be blocked. The
+    /// projection is prepared up front on the async path of `context_request`
+    /// via [`ProjectedMediaCounter::prepare`]. Compaction and retirement only
+    /// ever drop history items, so the request reaching dispatch carries a
+    /// subset of the prepared references and always resolves here; the cached
+    /// projection is attached whenever it covers the request's references.
+    ///
+    /// A reference the cache does not cover can only arise when the counter is
+    /// exercised with a history divergent from the one prepared — outside the
+    /// normal single-history flow of one `context_request`. In that case the
+    /// projection is recomputed synchronously as a last resort rather than
+    /// silently dropping media that `tool_result_images` would fail closed on.
     fn attach(&self, mut request: ModelRequest) -> Result<ModelRequest, BoundaryError> {
         if request.purpose != crate::contract::ModelPurpose::Execution {
             return Ok(request);
         }
-        let key: MediaKey = (
-            self.file_text.is_some(),
-            request
-                .history
-                .iter()
-                .filter_map(|item| {
-                    let (user, references) = match item {
-                        HistoryItem::UserText(text) => (
-                            true,
-                            crate::media::text_references(text)
-                                .into_iter()
-                                .collect::<Vec<_>>(),
-                        ),
-                        HistoryItem::ToolResult { result, .. } => {
-                            (false, result.media_refs.clone())
-                        }
-                        _ => return None,
-                    };
-                    (!references.is_empty()).then_some((user, references))
-                })
-                .collect(),
-        );
-        let mut slot = self
-            .snapshot
-            .lock()
-            .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
-        if slot.as_ref().is_none_or(|(cached, _)| cached != &key) {
-            // Drop the previous bounded payload before loading a new projection.
-            *slot = None;
+        let references = media_references(&request.history);
+        let covered = {
+            let slot = self
+                .snapshot
+                .lock()
+                .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
+            match slot.as_ref() {
+                Some((prepared, media)) if references.iter().all(|r| prepared.contains(r)) => {
+                    Some(media.clone())
+                }
+                _ => None,
+            }
+        };
+        match covered {
+            Some(media) => {
+                request.media = media;
+                Ok(request)
+            }
+            // Divergent-history fallback. This path is not taken in the normal
+            // prepared flow; it exists so a cache miss never drops media.
+            None => {
+                let media = crate::media::load_history(
+                    &request.history,
+                    self.runtime.media_store.as_ref(),
+                    self.session_id,
+                    self.media_capabilities,
+                    self.file_text,
+                )?;
+                let media = std::sync::Arc::new(media);
+                let mut slot = self
+                    .snapshot
+                    .lock()
+                    .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
+                *slot = Some((references, media.clone()));
+                request.media = media;
+                Ok(request)
+            }
+        }
+    }
+}
+impl ProjectedMediaCounter<'_> {
+    /// Load or reuse the bounded media projection for one request history.
+    /// Runs on a blocking worker thread: durable object reads are filesystem
+    /// I/O and File artifact extraction can drive the external converter for
+    /// up to `max_files_per_message * timeout_seconds`, neither of which may
+    /// occupy an executor thread (review C-05). Cancellation and heartbeat
+    /// handling stay responsive while conversion runs.
+    async fn prepare(&self, history: &[HistoryItem]) -> Result<(), BoundaryError> {
+        if self.file_text.is_none() && self.runtime.media_store.is_none() {
+            return Ok(());
+        }
+        let references = media_references(history);
+        {
+            let slot = self
+                .snapshot
+                .lock()
+                .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
+            if slot
+                .as_ref()
+                .is_some_and(|(prepared, _)| references.iter().all(|r| prepared.contains(r)))
+            {
+                return Ok(());
+            }
+        }
+        let store = self.runtime.media_store.clone();
+        let session_id = self.session_id;
+        let capabilities = self.media_capabilities;
+        let file_text = self.file_text.cloned();
+        let owned_history = history.to_vec();
+        let snapshot = self.snapshot.clone();
+        tokio::task::spawn_blocking(move || {
             let media = crate::media::load_history(
-                &request.history,
-                self.runtime.media_store.as_ref(),
-                self.session_id,
-                self.media_capabilities,
-                self.file_text,
+                &owned_history,
+                store.as_ref(),
+                session_id,
+                capabilities,
+                file_text.as_ref(),
             )?;
-            *slot = Some((key, std::sync::Arc::new(media)));
-        }
-        if let Some((_, media)) = slot.as_ref() {
-            request.media = media.clone();
-        }
-        Ok(request)
+            let mut slot = snapshot
+                .lock()
+                .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
+            *slot = Some((references, std::sync::Arc::new(media)));
+            Ok::<(), BoundaryError>(())
+        })
+        .await
+        .map_err(|_| error("media_unavailable", "Media projection worker failed"))??;
+        Ok(())
     }
 }
 impl context_builder::RequestCounter for ProjectedMediaCounter<'_> {
@@ -233,8 +312,14 @@ impl AgentRuntime {
             media_capabilities: effective_media_caps,
             inner: self.model.request_counter(),
             file_text: self.file_text.as_ref(),
-            snapshot: Mutex::new(None),
+            snapshot: std::sync::Arc::new(Mutex::new(None)),
         };
+        // Load the bounded media projection on a blocking worker before any
+        // counting or dispatch consumes it: File text extraction can block on
+        // the external converter for tens of seconds and must never occupy an
+        // executor thread (C-05). The synchronous `attach` only reads the
+        // cache prepared here.
+        media_counter.prepare(&request.history).await?;
         let counter = media_counter
             .inner
             .map(|_| &media_counter as &dyn context_builder::RequestCounter);
