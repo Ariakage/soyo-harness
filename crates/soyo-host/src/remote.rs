@@ -50,12 +50,23 @@ const MAX_REMOTE_LEASE_MS: u64 = 600_000;
 const MAX_TASK_RESULT_BYTES: usize = 64 * 1024;
 const MAX_STOP_REASON_BYTES: usize = 1024;
 
-/// Registry entry: the public liveness/progress view. Lease TTLs are *not*
-/// tracked here — they belong to the durable lease row negotiated at claim
-/// time, so a registry flush (helper restart) cannot corrupt them.
+/// In-flight remote attempt bookkeeping: the worker reported the Run started
+/// and has not finished it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteActiveAttempt {
+    pub task_id: TaskId,
+    pub attempt: u32,
+}
+
+/// Registry entry: the public liveness/progress view plus this worker's
+/// in-flight attempt (workers execute serially). Lease TTLs are *not* tracked
+/// here — they belong to the durable lease row negotiated at claim time, so a
+/// registry flush (helper restart) cannot corrupt them.
 #[derive(Debug, Clone)]
 pub struct RemoteWorkerState {
     pub info: RemoteWorkerInfo,
+    /// Confirmed-start attempt not yet finished. Cleared on `remote_task_finish`.
+    pub active_attempt: Option<RemoteActiveAttempt>,
 }
 
 pub type RemoteWorkerRegistry = Arc<StdMutex<BTreeMap<String, RemoteWorkerState>>>;
@@ -213,6 +224,7 @@ impl HostService {
             .map(|state| state.info.registered_at.clone())
             .unwrap_or_else(|| now.clone());
         let progress = existing.and_then(|state| state.info.progress.clone());
+        let active_attempt = existing.and_then(|state| state.active_attempt);
         let info = RemoteWorkerInfo {
             worker_id: registration.worker_id.clone(),
             arch: registration.arch,
@@ -226,6 +238,7 @@ impl HostService {
             registration.worker_id,
             RemoteWorkerState {
                 info: info.clone(),
+                active_attempt,
             },
         );
         Ok(info)
@@ -260,11 +273,25 @@ impl HostService {
             .load(key)
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
-        if task.permissions == PermissionMode::Manual {
-            return Err(failure(
-                "task_authorization",
-                "remote execution requires auto or bypass permissions",
-            ));
+        match task.permissions {
+            PermissionMode::Manual => {
+                return Err(failure(
+                    "task_authorization",
+                    "remote execution requires auto permissions: there is no interactive approver on a remote worker",
+                ));
+            }
+            // SR-06: `bypass` skips human review *and* owner-side path
+            // confinement; letting it execute on a machine the owner cannot
+            // audit in real time is a privilege the owner must not grant
+            // accidentally. Until the project owner decides how remote bypass
+            // should be attested, only `auto` tasks may be assigned.
+            PermissionMode::Bypass => {
+                return Err(failure(
+                    "task_authorization",
+                    "bypass tasks cannot be assigned to a remote worker; resubmit the task with auto permissions",
+                ));
+            }
+            PermissionMode::Auto => {}
         }
         let now = timestamp().map_err(|error| boundary_error(self, error))?;
         let task = store
@@ -308,12 +335,17 @@ impl HostService {
         let secrets = self.current_secrets();
         // Recover this worker's own abandoned dispatches first: an unconfirmed
         // intent becomes claimable again, while a confirmed start stays
-        // `waiting_unknown` for an explicit resolution.
+        // `waiting_unknown` for an explicit resolution. Expired leases release
+        // their concurrency slots — the owning side no longer considers the
+        // attempt live even if the worker process is still running it.
         let now = timestamp().map_err(|error| boundary_error(self, error))?;
-        store
+        let recovered = store
             .recover_unknown_for(Some(worker_id), now_ms(), now)
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
+        for record in recovered {
+            self.clear_remote_attempts_for_task(record.id);
+        }
         let sync_store = RemoteSyncStore::open(&config.data_dir)
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
         let limits = RemoteSyncLimits::default();
@@ -326,7 +358,7 @@ impl HostService {
             task.run_kind == TaskRunKind::Task
                 && task.status == TaskStatus::Queued
                 && task.remote_worker.as_deref() == Some(worker_id)
-                && task.permissions != PermissionMode::Manual
+                && task.permissions == PermissionMode::Auto
         });
         tasks.sort_by(|left, right| {
             left.created_at
@@ -520,12 +552,107 @@ impl HostService {
             attempt,
             run_id,
         };
+        // SR-06: a confirmed remote start occupies one of the owner's
+        // concurrency slots — remote Runs consume the same model quota the
+        // local `MAX_CONCURRENT_RUNS` gate protects, so the total of local
+        // runs plus confirmed remote starts never exceeds it. The slot is
+        // taken before the dispatch is marked running so a rejected start
+        // leaves the intent recoverable; it is released by
+        // `remote_task_finish` or by lease-expiry recovery.
+        self.register_remote_attempt(worker_id, key, attempt)?;
         store
             .mark_running(&dispatch, &lease, now_ms())
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
         self.record_progress(worker_id, key, attempt, "running", None)?;
         Ok(())
+    }
+
+    /// Record a confirmed remote start against the shared concurrency budget.
+    /// A worker confirms each attempt at most once and executes serially, so a
+    /// repeated confirmation of the same attempt is idempotent; any other
+    /// over-commit fails closed with `run_active`, the same code the local
+    /// run gate uses.
+    fn register_remote_attempt(
+        &self,
+        worker_id: &str,
+        task_id: TaskId,
+        attempt: u32,
+    ) -> Result<(), DesktopError> {
+        let mut registry = self
+            .remote_workers
+            .lock()
+            .map_err(|_| failure("state_lock", "remote worker registry is unavailable"))?;
+        let current = registry
+            .get(worker_id)
+            .ok_or_else(|| {
+                failure(
+                    "remote_worker_unknown",
+                    "register the remote worker before starting tasks",
+                )
+            })?
+            .active_attempt;
+        if current == Some(RemoteActiveAttempt { task_id, attempt }) {
+            return Ok(());
+        }
+        if let Some(existing) = current {
+            // A worker that confirms a second start while another attempt is
+            // still open violates the serial-execution contract; fail closed
+            // rather than silently losing track of the first attempt.
+            return Err(failure(
+                "task_dispatch_conflict",
+                format!(
+                    "worker still has attempt {} of task {} in flight",
+                    existing.attempt, existing.task_id.0
+                ),
+            ));
+        }
+        let local_active = self
+            .active_controls
+            .lock()
+            .map(|controls| controls.len())
+            .unwrap_or(0);
+        let remote_active = registry
+            .values()
+            .filter(|entry| entry.active_attempt.is_some())
+            .count();
+        if local_active + remote_active >= super::service::MAX_CONCURRENT_RUNS {
+            return Err(failure(
+                "run_active",
+                "Maximum concurrent run limit (4) reached across local and remote runs",
+            ));
+        }
+        registry
+            .get_mut(worker_id)
+            .expect("worker presence checked above")
+            .active_attempt = Some(RemoteActiveAttempt { task_id, attempt });
+        Ok(())
+    }
+
+    /// Release the concurrency slot of a finished remote attempt.
+    fn clear_remote_attempt(&self, worker_id: &str, task_id: TaskId, attempt: u32) {
+        if let Ok(mut registry) = self.remote_workers.lock()
+            && let Some(state) = registry.get_mut(worker_id)
+            && state.active_attempt == Some(RemoteActiveAttempt { task_id, attempt })
+        {
+            state.active_attempt = None;
+        }
+    }
+
+    /// Release every remote concurrency slot held for `task_id` regardless of
+    /// the reporting worker; used when the lease expired and the attempt was
+    /// recovered as unknown/expired.
+    pub(crate) fn clear_remote_attempts_for_task(&self, task_id: TaskId) {
+        if let Ok(mut registry) = self.remote_workers.lock() {
+            for state in registry.values_mut() {
+                if state
+                    .active_attempt
+                    .is_some_and(|active| active.task_id == task_id)
+                {
+                    state.active_attempt = None;
+                }
+            }
+        }
     }
 
     /// Renew the claim lease and answer whether the owning side wants the Run
@@ -804,6 +931,7 @@ impl HostService {
             )
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
+        self.clear_remote_attempt(&finish.worker_id, finish.task_id, finish.attempt);
         let _ = self.record_progress(
             &finish.worker_id,
             finish.task_id,

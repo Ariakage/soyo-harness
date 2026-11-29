@@ -1010,6 +1010,93 @@ mod tests {
     }
 
 
+    /// SR-06: bypass-permission tasks cannot be assigned to a remote worker.
+    #[tokio::test]
+    async fn remote_assign_rejects_bypass_tasks() {
+        let _guard = serial().await;
+        let _helper_dir_env = EnvGuard::set(&[("SOYO_HELPER_DIR", "")]);
+        let port = free_tcp_port();
+        let (dir, _workspace, local, worker, handle) = remote_worker_harness(port).await;
+
+        // The fixture config submits with `auto`; flip the task record's
+        // permission mode by submitting through a config whose default is
+        // bypass. The helper fixture's config is fixed, so this test edits
+        // the stored record directly through the task store — the wire path
+        // only needs the assign gate to see `bypass`.
+        let task: serde_json::Value = local
+            .call_typed("task_submit", &json!({"input": "bypass task"}))
+            .await
+            .unwrap();
+        let task_id = task["task_id"].as_str().unwrap().to_owned();
+        // Rewrite the permission mode in the durable record: submit does not
+        // expose a per-task override, and the gate under test reads the
+        // record, not the submit path.
+        let store = {
+            let config_path = dir.path().join("config.toml");
+            use soyo_core::config::{self, Environment, Overrides};
+            use std::ffi::OsString;
+            let env = Environment::from_pairs([
+                ("HOME".into(), OsString::from(dir.path())),
+                (
+                    "XDG_STATE_HOME".into(),
+                    OsString::from(dir.path().join("state")),
+                ),
+                (
+                    "XDG_DATA_HOME".into(),
+                    OsString::from(dir.path().join("data-xdg")),
+                ),
+                (
+                    "XDG_CACHE_HOME".into(),
+                    OsString::from(dir.path().join("cache")),
+                ),
+            ]);
+            let workspace = dir.path().join("workspace");
+            let cfg = config::load(
+                Overrides {
+                    config: Some(config_path),
+                    data_dir: Some(dir.path().join("data")),
+                    ..Default::default()
+                },
+                env,
+                &workspace,
+            )
+            .unwrap();
+            soyo_app::task_queue::open_task_store(&cfg).unwrap()
+        };
+        let key: soyo_core::task_queue::TaskId = task_id.parse().unwrap();
+        let mut record = store.load(key).await.unwrap();
+        record.permissions = soyo_core::contract::PermissionMode::Bypass;
+        let revision = record.revision;
+        store.save(record, revision).await.unwrap();
+
+        let err = worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_assign",
+                &json!({"task_id": task_id, "worker_id": "worker-1"}),
+            )
+            .await
+            .expect_err("bypass task must be refused");
+        assert_eq!(err.code, "task_authorization", "{}", err.message);
+
+        // A task already bound before the policy change is also filtered out
+        // of claims: bind it directly in the store, then claim.
+        let now = soyo_core::task_queue::timestamp().unwrap();
+        store
+            .assign_worker(key, Some("worker-1".into()), now)
+            .await
+            .unwrap();
+        let none: Option<serde_json::Value> = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-1"}),
+            )
+            .await
+            .unwrap();
+        assert!(none.is_none(), "bypass task must not be dispatched");
+
+        local.shutdown_daemon().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
 
     /// SR-05: a task whose workspace persistently exceeds the sync limits is
     /// blocked after a bounded number of claim attempts instead of rescanning

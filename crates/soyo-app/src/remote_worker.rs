@@ -45,16 +45,19 @@ pub struct RemoteExecRequest {
 /// The Run uses the worker's own configuration (model profile, sandbox
 /// backend, limits) and the owning side's pre-allocated Run id. Manual
 /// Approval is refused: there is no interactive approver on a remote worker,
-/// mirroring the helper's `task_authorization` rule.
+/// mirroring the helper's `task_authorization` rule. `bypass` is refused as
+/// well (SR-06): the helper already declines to assign bypass tasks, and the
+/// worker-side refusal keeps an unsupervised permission mode from executing
+/// even if a dispatch carrying one is ever issued.
 pub async fn run_remote_attempt(
     config: &Config,
     request: RemoteExecRequest,
     cancellation: Arc<RunCancellation>,
 ) -> Result<RunResult, BoundaryError> {
-    if request.permissions == PermissionMode::Manual {
+    if request.permissions != PermissionMode::Auto {
         return Err(failure(
             "task_authorization",
-            "remote execution requires auto or bypass permissions",
+            "remote execution requires auto permissions",
         ));
     }
     let workspace = std::fs::canonicalize(&request.workspace).map_err(|_| {
