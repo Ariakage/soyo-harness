@@ -629,9 +629,11 @@ impl Default for MemorySettings {
 #[serde(default, deny_unknown_fields)]
 pub struct TaskQueueSettings {
     pub enabled: bool,
-    /// Cap on tasks held in the durable queue (default falls back to Limits).
+    /// Reserved for future throttling (D-093): parsed and retained but never
+    /// read in this version, so setting it has no effect.
     pub max_tasks: Option<usize>,
-    /// Cap on tasks a single worker drives concurrently (default 1).
+    /// Reserved for future throttling (D-093): parsed and retained but never
+    /// read in this version; a single worker drives one task at a time.
     pub max_running: Option<usize>,
 }
 /// Opt-in automatic checkpoint capture (`F-05`). Disabled unless

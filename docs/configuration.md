@@ -599,8 +599,8 @@ PLAN只读，Manual Approval对每次模型记忆工具调用确认，auto变更
 ```toml
 [tasks]
 enabled = false
-# max_tasks = 1024        # 持久队列容量上限；缺省跟随 Limits
-# max_running = 1         # 单 worker 并发驱动上限；缺省 1
+# max_tasks = 1024        # 保留字段，当前版本不生效（D-093 留作后续节流；设置后无错误也无效果）
+# max_running = 1         # 保留字段，当前版本不生效（同上；实际并发始终为单 worker 单任务）
 ```
 
 同一存储也承载 `F-09` 持久子 Agent（D-110）：`[subagents] enabled = true` 且 `[tasks] enabled = true` 时 `subagent_spawn persistent = true` 才可用；关闭 `[tasks]` 时持久 spawn 以 `task_queue_disabled` 失败，普通 run-scoped 子 Agent 不受影响。`soyo task` 只列出普通任务，持久子 Agent 用 `soyo subagent` 管理。
