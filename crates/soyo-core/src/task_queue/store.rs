@@ -27,7 +27,9 @@ use std::{
 };
 
 const DATABASE_NAME: &str = "tasks.sqlite3";
-const SCHEMA_VERSION: i64 = 1;
+/// v1: initial three-table layout. v2: `task_leases.ttl_ms` remembers the TTL
+/// negotiated at acquire time so renewals honor it instead of the default.
+const SCHEMA_VERSION: i64 = 2;
 const APPLICATION_ID: i64 = 0x5354_5131;
 const MAX_TASK_ROWS: usize = 1024;
 const SCHEMA: &str = r#"
@@ -44,7 +46,8 @@ CREATE INDEX tasks_status ON tasks(status, revision);
 CREATE TABLE task_leases (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     owner TEXT NOT NULL,
-    expires_at_ms INTEGER NOT NULL
+    expires_at_ms INTEGER NOT NULL,
+    ttl_ms INTEGER
 );
 CREATE TABLE task_dispatches (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -95,6 +98,10 @@ pub struct TaskLease {
     pub task_id: TaskId,
     pub owner: String,
     pub expires_at_ms: u64,
+    /// TTL negotiated when the lease was acquired. Renewals pass it back so a
+    /// caller-supplied TTL (remote worker claims) survives heartbeats instead
+    /// of silently falling back to the store default.
+    pub ttl_ms: u64,
 }
 
 #[derive(Clone)]
@@ -300,15 +307,34 @@ impl TaskStore {
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(sql_error)?;
             transaction.commit().map_err(sql_error)?;
-        } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
+        } else if application != APPLICATION_ID {
             return Err(storage(
-                if version > SCHEMA_VERSION {
-                    "task_storage_version"
-                } else {
-                    "task_corrupt"
-                },
+                "task_corrupt",
+                "Task database application identity is unsupported",
+            ));
+        } else if version > SCHEMA_VERSION {
+            return Err(storage(
+                "task_storage_version",
                 "Task database version is unsupported",
             ));
+        } else if version < SCHEMA_VERSION {
+            // Migrations apply stepwise so a future v3 builds on the same
+            // chain instead of replaying earlier steps.
+            if version < 2 {
+                // v1 → v2: lease rows remember the TTL negotiated at acquire
+                // time so a renewal does not silently fall back to the store
+                // default.
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(sql_error)?;
+                transaction
+                    .execute_batch("ALTER TABLE task_leases ADD COLUMN ttl_ms INTEGER")
+                    .map_err(sql_error)?;
+                transaction.commit().map_err(sql_error)?;
+                connection
+                    .pragma_update(None, "user_version", 2)
+                    .map_err(sql_error)?;
+            }
         }
         let journal: String = connection
             .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
@@ -460,8 +486,13 @@ impl TaskStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO task_leases(task_id,owner,expires_at_ms) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET owner=excluded.owner,expires_at_ms=excluded.expires_at_ms",
-                    params![id(task_id.0), owner.clone(), i64::try_from(expires).unwrap_or(i64::MAX)],
+                    "INSERT INTO task_leases(task_id,owner,expires_at_ms,ttl_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id) DO UPDATE SET owner=excluded.owner,expires_at_ms=excluded.expires_at_ms,ttl_ms=excluded.ttl_ms",
+                    params![
+                        id(task_id.0),
+                        owner.clone(),
+                        i64::try_from(expires).unwrap_or(i64::MAX),
+                        i64::try_from(ttl).unwrap_or(i64::MAX)
+                    ],
                 )
                 .map_err(sql_error)?;
             transaction.commit().map_err(sql_error)?;
@@ -469,6 +500,7 @@ impl TaskStore {
                 task_id,
                 owner,
                 expires_at_ms: expires,
+                ttl_ms: ttl,
             })
         })
         .await
@@ -479,22 +511,32 @@ impl TaskStore {
     /// a start through the stored lease rather than holding it in memory.
     pub async fn lease(&self, task_id: TaskId) -> Result<Option<TaskLease>, BoundaryError> {
         let connection = self.connection.clone();
+        let default_ttl = self.settings.default_lease_ttl_ms;
         tokio::task::spawn_blocking(move || {
             let connection = connection
                 .lock()
                 .map_err(|_| storage("task_storage", "Task database lock poisoned"))?;
-            let lease: Option<(String, u64)> = connection
+            let lease: Option<(String, u64, Option<u64>)> = connection
                 .query_row(
-                    "SELECT owner,expires_at_ms FROM task_leases WHERE task_id=?1",
+                    "SELECT owner,expires_at_ms,ttl_ms FROM task_leases WHERE task_id=?1",
                     [id(task_id.0)],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get::<_, i64>(1)? as u64,
+                            row.get::<_, Option<i64>>(2)?.map(|ttl| ttl.max(0) as u64),
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(sql_error)?;
-            Ok(lease.map(|(owner, expires_at_ms)| TaskLease {
+            Ok(lease.map(|(owner, expires_at_ms, ttl_ms)| TaskLease {
                 task_id,
                 owner,
                 expires_at_ms,
+                // Rows written before schema v2 carry no TTL; the pre-existing
+                // behavior for them is exactly the store default.
+                ttl_ms: ttl_ms.unwrap_or(default_ttl),
             }))
         })
         .await
@@ -521,13 +563,16 @@ impl TaskStore {
         .map_err(|_| storage("task_storage", "Task storage worker failed"))?
     }
 
+    /// Renew a lease. An explicit `ttl_ms` wins; otherwise the TTL the lease
+    /// was acquired with is honored, falling back to the store default only
+    /// for leases that never carried one.
     pub async fn renew_lease(
         &self,
         lease: &mut TaskLease,
         now_ms: u64,
         ttl_ms: Option<u64>,
     ) -> Result<(), BoundaryError> {
-        let ttl = ttl_ms.unwrap_or(self.settings.default_lease_ttl_ms);
+        let ttl = ttl_ms.unwrap_or(lease.ttl_ms);
         if ttl == 0 {
             return Err(storage("invalid_task_lease", "Task lease must be positive"));
         }
@@ -1137,6 +1182,15 @@ impl TaskStore {
                         record.failure = Some(ErrorInfo {
                             code: "task_outcome_unknown".into(),
                             message: "worker stopped before the Run outcome was recorded".into(),
+                        });
+                    } else if record.status == TaskStatus::Paused {
+                        // `G-07`: the dispatch is now durably unknown, so the
+                        // paused row carries the lineage marker — a plain
+                        // resume must never requeue this attempt's unconfirmed
+                        // side effects, and the operator sees why.
+                        record.failure = Some(ErrorInfo {
+                            code: "task_outcome_unknown".into(),
+                            message: "the interrupted attempt's outcome was never recorded; resolve or discard it instead of resuming".into(),
                         });
                     }
                 }

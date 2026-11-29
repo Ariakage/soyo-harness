@@ -50,11 +50,12 @@ const MAX_REMOTE_LEASE_MS: u64 = 600_000;
 const MAX_TASK_RESULT_BYTES: usize = 64 * 1024;
 const MAX_STOP_REASON_BYTES: usize = 1024;
 
-/// Registry entry: the public view plus the lease TTL used by heartbeats.
+/// Registry entry: the public liveness/progress view. Lease TTLs are *not*
+/// tracked here — they belong to the durable lease row negotiated at claim
+/// time, so a registry flush (helper restart) cannot corrupt them.
 #[derive(Debug, Clone)]
 pub struct RemoteWorkerState {
     pub info: RemoteWorkerInfo,
-    pub lease_ttl_ms: u64,
 }
 
 pub type RemoteWorkerRegistry = Arc<StdMutex<BTreeMap<String, RemoteWorkerState>>>;
@@ -134,17 +135,6 @@ impl HostService {
         })?;
         state.info.last_seen_at = now;
         Ok(())
-    }
-
-    fn worker_lease_ttl(&self, worker_id: &str) -> Result<u64, DesktopError> {
-        let registry = self
-            .remote_workers
-            .lock()
-            .map_err(|_| failure("state_lock", "remote worker registry is unavailable"))?;
-        Ok(registry
-            .get(worker_id)
-            .map(|state| state.lease_ttl_ms)
-            .unwrap_or(DEFAULT_REMOTE_LEASE_MS))
     }
 
     fn record_progress(
@@ -232,14 +222,10 @@ impl HostService {
             last_seen_at: now,
             progress,
         };
-        let lease_ttl_ms = existing
-            .map(|state| state.lease_ttl_ms)
-            .unwrap_or(DEFAULT_REMOTE_LEASE_MS);
         registry.insert(
             registration.worker_id,
             RemoteWorkerState {
                 info: info.clone(),
-                lease_ttl_ms,
             },
         );
         Ok(info)
@@ -522,9 +508,11 @@ impl HostService {
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?
             .filter(|lease| lease.owner == lease_owner(worker_id))
             .ok_or_else(|| failure("task_lease_lost", "remote worker lease is missing"))?;
-        let ttl = self.worker_lease_ttl(worker_id)?;
+        // The lease row carries the TTL negotiated at claim time; renewing
+        // through it keeps the worker's chosen TTL instead of silently
+        // falling back to the default (SR-04).
         store
-            .renew_lease(&mut lease, now_ms(), Some(ttl))
+            .renew_lease(&mut lease, now_ms(), None)
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
         let task = store

@@ -947,3 +947,99 @@ async fn started_remote_dispatch_never_requeues_automatically() {
         .unwrap();
     assert_eq!(resolved.status, TaskStatus::Queued);
 }
+
+
+
+#[tokio::test]
+async fn lease_ttl_is_persisted_and_honored_by_renewal() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let task = store.create(record()).await.unwrap();
+    // Acquire with a custom 10-minute TTL (the remote worker claim path).
+    let lease = store
+        .acquire_lease(task.id, "remote:worker-1".into(), 1_000, Some(600_000))
+        .await
+        .unwrap();
+    assert_eq!(lease.ttl_ms, 600_000);
+    assert_eq!(lease.expires_at_ms, 601_000);
+    // Drop the in-memory copy: the TTL must survive through the stored row.
+    let mut reloaded = store.lease(task.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.ttl_ms, 600_000);
+    // A renewal without an explicit TTL must honor the negotiated 10 minutes,
+    // not silently fall back to the 60-second store default (SR-04).
+    store.renew_lease(&mut reloaded, 2_000, None).await.unwrap();
+    assert_eq!(reloaded.expires_at_ms, 602_000);
+    // An explicit TTL still wins over the stored one.
+    store
+        .renew_lease(&mut reloaded, 3_000, Some(5_000))
+        .await
+        .unwrap();
+    assert_eq!(reloaded.expires_at_ms, 8_000);
+}
+
+#[tokio::test]
+async fn schema_v1_databases_migrate_and_keep_default_ttl_behavior() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    // Build a v1 database by hand: the original three-table layout without
+    // the ttl column.
+    {
+        let store_dir = data.join("tasks");
+        fs::create_dir_all(&store_dir).unwrap();
+        let path = store_dir.join("tasks.sqlite3");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    profile TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    record TEXT NOT NULL
+                );
+                CREATE INDEX tasks_status ON tasks(status, revision);
+                CREATE TABLE task_leases (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                    owner TEXT NOT NULL,
+                    expires_at_ms INTEGER NOT NULL
+                );
+                CREATE TABLE task_dispatches (
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    attempt INTEGER NOT NULL,
+                    run_id TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    PRIMARY KEY(task_id, attempt)
+                );
+                CREATE INDEX task_dispatches_state ON task_dispatches(state);",
+            )
+            .unwrap();
+        connection
+            .pragma_update(None, "application_id", 0x5354_5131i64)
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", 1i64)
+            .unwrap();
+    }
+    let store = TaskStore::open(&data, vec![]).unwrap();
+    let version: i64 = {
+        let connection = rusqlite::Connection::open(store.path()).unwrap();
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(version, 2);
+    // Rows written through the v2 schema carry their negotiated TTL.
+    let task = store.create(record()).await.unwrap();
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(30_000))
+        .await
+        .unwrap();
+    assert_eq!(lease.ttl_ms, 30_000);
+    let reloaded = store.lease(task.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.ttl_ms, 30_000);
+}
+
+
+
