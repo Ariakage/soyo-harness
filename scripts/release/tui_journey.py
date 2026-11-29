@@ -2323,8 +2323,14 @@ def command_palette_modal_journey(binary):
                     if width < 38:
                         if 'Esc close' not in ''.join(terminal.screen.cells[top + height - 1][left:left + width]):
                             raise RuntimeError('compact command modal omitted its close instruction')
-                    elif f'{index + 1}/57' not in ''.join(terminal.screen.cells[top][left:left + width]):
-                        raise RuntimeError('command modal did not report the actual catalog selection')
+                    else:
+                        title = ''.join(terminal.screen.cells[top][left:left + width])
+                        counter = re.search(r'(\d+)/(\d+)', title)
+                        # The catalog total grows as commands are added; the TUI
+                        # unit tests pin the exact size, while this journey pins
+                        # the modal's positional truthfulness.
+                        if not counter or int(counter.group(1)) != index + 1 or int(counter.group(2)) < index + 1:
+                            raise RuntimeError('command modal did not report the actual catalog selection')
                     navigation = ''.join(terminal.screen.cells[top + height - 2][left + 1:left + width - 1])
                     expected_hint = '↑↓ · Enter' if width < 38 else '↑↓ select · Enter run · Esc close'
                     if expected_hint not in navigation:
