@@ -8,6 +8,8 @@
 
 [events.rs](../crates/soyo-cli/src/events.rs) 的事件输出与 SQLite 持久事件负责运行展示及恢复。新增诊断日志与这些数据分别维护，并通过 ID 关联。
 
+events 表是一切 run 的统一日志底座：交互式 run（CLI／TUI／helper submit）经各自界面的 EventWriter 落库；任务队列、Goal 步骤与远程 worker 等守护进程驱动的 run 经 `soyo_app::events::headless` 装配的无 sink 写入器落库——durable 语义与交互路径完全一致，只是没有实时消费者。因此 `soyo replay`／`diagnose`／`session report` 对所有 run 可见同一形状的时间线；任务 run 崩溃中断时没有终态 `run.finished` 事件，与交互路径的契约相同（终态事件只在结果真正落库时随 `StoreChange::RunFinished` 同事务写入）。
+
 ## 类型化记录
 
 `DiagnosticRecord` 使用 `LogContext` 关联 session／run／request／call／job／span，`LogFields` 白名单接受状态、错误码、profile、协议、目的、耗时、字节数、数量及丢弃数。新记录保存 `schema_version = 1`、UTC 时间、进程号和本 logger 的单调序号。旧 `record` API 与旧行解码继续可用。
@@ -117,7 +119,7 @@ fixture 为目录下的 `*.json` 文件，按文件名排序读取，每个文�
 
 `expect` 四项为必填的完整期望：`steps` 为所选 run 的投影步骤总数；`failed_step`／`error_code` 为 `null` 表示期望无失败；`run_status` 为 `null` 表示 fixture 中 run 未结束。`evaluate_case` 复用 `run_report`，输出与 `session report` 相同的 `run`／`result`／`metrics`／`timeline`／`diagnosis` 字段，另附 `expected`、逐项 `checks`（expected／actual／passed）与 `passed`。`eval_report` 汇总通过／失败数，`eval_markdown` 输出确定性 Markdown。
 
-任一 fixture 不匹配时退出码为 2（投影错误同样为 2，取消为 130），便于 CI 以非零退出捕获版本回归；`--output json` 的信封可直接 diff。样例 fixture 位于 `fixtures/observe-eval/`：失败工具、干净完成与权限拒绝三个用例。
+任一 fixture 不匹配时退出码为 2（投影错误同样为 2，取消为 130），便于 CI 以非零退出捕获版本回归；`--output json` 的信封可直接 diff。样例 fixture 位于 `fixtures/observe-eval/`：失败工具、干净完成、权限拒绝与无事件 run 四个用例。
 
 ## 验收
 

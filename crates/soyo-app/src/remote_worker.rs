@@ -86,13 +86,27 @@ pub async fn run_remote_attempt(
         ));
     }
     let summary = format!("Remote task: {}", request.input);
+    // Remote attempts are headless runs on this worker: journal the same
+    // durable events a local run produces so the worker's own session store
+    // is never blind to what it executed (`C-03`).
+    let secrets = selected
+        .secret_env_names()
+        .iter()
+        .map(|name| selected.secret(name).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (event_writer, event_store, secret_registry) = crate::events::headless(
+        prepared.store.clone(),
+        prepared.session.id,
+        request.run_id,
+        secrets,
+    )?;
     let (mut runtime, _streamed) = spawn_build_runtime(
         selected.clone(),
         prepared.session.clone(),
         summary,
         Launch {
             permissions: request.permissions,
-            store: prepared.store.clone(),
+            store: event_store,
             cancellation,
             confirmation: None,
             input: None,
@@ -100,17 +114,21 @@ pub async fn run_remote_attempt(
             personal_context: PersonalContext::default(),
             anthropic_prompt_cache: false,
             run_id: Some(request.run_id),
-            secret_registry: None,
+            secret_registry: Some(secret_registry),
         },
-        |model, _| model,
+        crate::events::headless_decorate(event_writer.clone()),
     )
     .await
     .map_err(|_| failure("task_runtime", "remote runtime cannot be assembled"))?;
     let mut session = prepared.session.clone();
-    Ok(runtime
-        .run(&mut session)
-        .await
-        .unwrap_or_else(|error| failed_result(session.id, request.run_id, error)))
+    Ok(match runtime.run(&mut session).await {
+        Ok(result) => result,
+        Err(error) => {
+            let result = failed_result(session.id, request.run_id, error);
+            let _ = event_writer.emit_failure(result.clone()).await;
+            result
+        }
+    })
 }
 
 /// Human-readable relative path used in worker logs.

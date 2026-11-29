@@ -368,13 +368,18 @@ async fn run_step(
         "Durable Goal: {}\nCurrent step: {}\n{}",
         goal.objective, step.title, step.instruction
     );
+    // Goal steps are daemon-driven runs: journal the same durable events an
+    // interactive run produces so replay/diagnose are never blind to them.
+    let secrets = goal_secrets(config)?;
+    let (event_writer, event_store, secret_registry) =
+        crate::events::headless(prepared.store.clone(), prepared.session.id, run_id, secrets)?;
     let (mut runtime, streamed) = spawn_build_runtime(
         config.clone(),
         prepared.session.clone(),
         summary,
         Launch {
             permissions: context.permissions,
-            store: prepared.store.clone(),
+            store: event_store,
             cancellation: context.cancellation.clone(),
             confirmation: context.confirmation.clone(),
             input: context.input.clone(),
@@ -382,9 +387,9 @@ async fn run_step(
             personal_context: context.personal_context.clone(),
             anthropic_prompt_cache: context.anthropic_prompt_cache,
             run_id: Some(run_id),
-            secret_registry: None,
+            secret_registry: Some(secret_registry),
         },
-        |model, _| model,
+        crate::events::headless_decorate(event_writer.clone()),
     )
     .await
     .map_err(|_| failure("goal_runtime", "Goal runtime cannot be assembled"))?;
@@ -432,10 +437,18 @@ async fn run_step(
             }
         }
     });
-    let result = runtime
-        .run(&mut session)
-        .await
-        .unwrap_or_else(|error| failed_result(session.id, run_id, error));
+    let result = match runtime.run(&mut session).await {
+        Ok(result) => result,
+        Err(error) => {
+            // A boundary failure never reached the store, so the journal
+            // carries no terminal `run.finished` — emit the same fallback the
+            // interactive CLI produces; a journal failure here still reports
+            // the original run error.
+            let result = failed_result(session.id, run_id, error);
+            let _ = event_writer.emit_failure(result.clone()).await;
+            result
+        }
+    };
     let metrics = prepared
         .store
         .run_metrics(session.id)

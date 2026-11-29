@@ -32,6 +32,16 @@ fn contains_encoded_secret(text: &str, secrets: &[String]) -> bool {
 pub trait EventSink: Send + Sync {
     fn publish<'a>(&'a self, event: &'a Event) -> Operation<'a, ()>;
 }
+/// Headless sink for daemon-driven runs (durable task queue, goal steps,
+/// remote workers): events persist to the journal but have no live consumer,
+/// so delivery is a no-op that never fails. The events table stays the
+/// uniform observability base for every run regardless of its driver.
+pub struct NullSink;
+impl EventSink for NullSink {
+    fn publish<'a>(&'a self, _event: &'a Event) -> Operation<'a, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+}
 /// A bounded event channel for interfaces. Closing its receiver fails delivery.
 pub struct ChannelSink(pub tokio::sync::mpsc::Sender<Event>);
 impl EventSink for ChannelSink {
@@ -366,6 +376,47 @@ pub fn timestamp() -> Result<String, BoundaryError> {
         tm.tm_min,
         tm.tm_sec
     ))
+}
+
+/// Assemble the headless event decoration every durable driver shares
+/// (`C-03`): a writer on the session's store with a [`NullSink`], the
+/// store/model wrappers that journal the run, and the model decorator closure
+/// `spawn_build_runtime` expects. Interactive surfaces build these pieces by
+/// hand because they own a live sink; daemon-driven runs never do.
+///
+/// Redaction parity with interactive runs matters here: the writer shares
+/// the registry handed to the runtime as `Launch.secret_registry`, so
+/// credentials resolved dynamically during the run (MCP servers, profile
+/// references) are withheld from the journal exactly like a static secret.
+/// Callers must pass the returned registry in their `Launch`.
+pub fn headless(
+    store: Arc<SqliteStore>,
+    session: SessionId,
+    run: RunId,
+    secrets: Vec<String>,
+) -> Result<
+    (
+        Arc<EventWriter>,
+        Arc<dyn Store>,
+        Arc<soyo_core::credentials::SecretRegistry>,
+    ),
+    BoundaryError,
+> {
+    let registry = Arc::new(soyo_core::credentials::SecretRegistry::default());
+    let writer = Arc::new(
+        EventWriter::new(store, session, run, secrets, Arc::new(NullSink))
+            .with_secret_registry(registry.clone())?,
+    );
+    let event_store: Arc<dyn Store> = Arc::new(EventStore(writer.clone()));
+    Ok((writer, event_store, registry))
+}
+
+/// Model decorator matching [`headless`]: wrap the runtime's model so model
+/// requests, text deltas and finishes reach the same durable journal.
+pub fn headless_decorate(
+    writer: Arc<EventWriter>,
+) -> impl FnOnce(Arc<dyn Model>, bool) -> Arc<dyn Model> {
+    move |model, _| Arc::new(EventModel(model, writer))
 }
 
 pub struct EventStore(pub Arc<EventWriter>);

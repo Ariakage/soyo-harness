@@ -333,6 +333,13 @@ async fn run_attempt(
     {
         return Err(failure("task_session", "Task input cannot be persisted"));
     }
+    // Durable events are the observability base for every run, interactive or
+    // task-driven (`C-03`/`D-102`): the headless writer journals exactly what
+    // an interactive run would, with no live consumer attached. Secrets come
+    // from the same configuration the runtime resolves, so redaction matches.
+    let secrets = task_secrets(config)?;
+    let (event_writer, event_store, secret_registry) =
+        crate::events::headless(prepared.store.clone(), prepared.session.id, run_id, secrets)?;
     let summary = format!("Durable Task: {}", task.input);
     let (mut runtime, streamed) = spawn_build_runtime(
         config.clone(),
@@ -340,7 +347,7 @@ async fn run_attempt(
         summary,
         Launch {
             permissions: context.permissions,
-            store: prepared.store.clone(),
+            store: event_store,
             cancellation: context.cancellation.clone(),
             confirmation: context.confirmation.clone(),
             input: context.input.clone(),
@@ -348,9 +355,9 @@ async fn run_attempt(
             personal_context: context.personal_context.clone(),
             anthropic_prompt_cache: context.anthropic_prompt_cache,
             run_id: Some(run_id),
-            secret_registry: None,
+            secret_registry: Some(secret_registry),
         },
-        |model, _| model,
+        crate::events::headless_decorate(event_writer.clone()),
     )
     .await
     .map_err(|_| failure("task_runtime", "Task runtime cannot be assembled"))?;
@@ -398,10 +405,19 @@ async fn run_attempt(
             }
         }
     });
-    let result = runtime
-        .run(&mut session)
-        .await
-        .unwrap_or_else(|error| failed_result(session.id, run_id, error));
+    let result = match runtime.run(&mut session).await {
+        Ok(result) => result,
+        Err(error) => {
+            // Boundary failures never reached the store, so the journal has no
+            // terminal `run.finished` for this attempt — emit the same fallback
+            // record the interactive CLI produces. A second failure here only
+            // means the journal itself is down; the run result still reports
+            // the original error.
+            let result = failed_result(session.id, run_id, error);
+            let _ = event_writer.emit_failure(result.clone()).await;
+            result
+        }
+    };
     let metrics = prepared
         .store
         .run_metrics(session.id)

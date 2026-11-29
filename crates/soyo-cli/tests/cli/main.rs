@@ -7,3 +7,4 @@ mod jsonl;
 mod modules;
 mod recovery;
 mod sessions;
+mod tasks;

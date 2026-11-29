@@ -1,0 +1,55 @@
+{
+  "name": "no-events-run",
+  "description": "A run that never journaled events (pre-C-03 task-driven run): the projection still attributes its conversation rows positionally instead of rendering a hollow timeline.",
+  "expect": {
+    "steps": 2,
+    "failed_step": null,
+    "error_code": null,
+    "run_status": "completed"
+  },
+  "snapshot": {
+    "created_at": "2026-11-24T00:00:00Z",
+    "source_database_schema": 2,
+    "last_change_seq": 1,
+    "last_event_seq": 0,
+    "session": {
+      "id": "01930000-0000-7000-8000-000000000004",
+      "workspace": "/tmp/soyo-eval",
+      "work_mode": "work",
+      "profile": "eval",
+      "protocol": "responses",
+      "model": "offline",
+      "history": [
+        { "kind": "user_text", "data": "durable task input" },
+        { "kind": "assistant_text", "data": "task finished." }
+      ]
+    },
+    "runs": [
+      {
+        "run_id": "01930000-0000-7000-8000-000000000104",
+        "run": {},
+        "result": {
+          "schema_version": 1,
+          "session_id": "01930000-0000-7000-8000-000000000004",
+          "run_id": "01930000-0000-7000-8000-000000000104",
+          "status": "completed",
+          "stop_reason": null,
+          "text": "task finished.",
+          "error": null,
+          "usage": null,
+          "artifacts": [],
+          "persistence": null
+        },
+        "started_at": 1763942400,
+        "finished_at": 1763942405
+      }
+    ],
+    "tool_calls": [],
+    "approval_requests": [],
+    "events": [],
+    "changes": [],
+    "metrics": [],
+    "project_context": [],
+    "background_jobs": []
+  }
+}
