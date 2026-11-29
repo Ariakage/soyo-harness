@@ -8,7 +8,7 @@
 //! Unknown outcomes wait for explicit resolution and are never replayed.
 
 use crate::{
-    configure_host_sandbox, model,
+    configure_host_sandbox, host_protected_paths, model,
     task_queue::{TaskRunContext, TaskRunOutcome},
 };
 use soyo_core::{
@@ -369,6 +369,13 @@ pub async fn cancel(
 /// Resolve a persistent job waiting on an unknown outcome. `retry` explicitly
 /// requeues it; otherwise it is blocked for external input. Automatic replay is
 /// never performed.
+///
+/// `G-08`: a retry re-runs the child with a fresh session that knows nothing
+/// about the previous generation's writes. Requeuing while the isolated copy
+/// still diverges from the fork baseline would silently adopt those
+/// unconfirmed side effects as the new generation's own output, so a dirty
+/// copy fails closed — the operator must first inspect the diff and either
+/// merge it or discard the workspace explicitly.
 pub async fn resolve(
     config: &soyo_core::config::Config,
     raw: &str,

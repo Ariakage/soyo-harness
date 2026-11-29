@@ -324,7 +324,14 @@ pub async fn spawn_persistent_job(
         },
         task_id,
         job,
-    )?;
+    ) {
+        Ok(record) => record,
+        Err(error) => {
+            let _ = workspace.cleanup();
+            let _ = persistence.remove_job_dir(task_id);
+            return Err(error);
+        }
+    };
     let record = match persistence.store().create(record).await {
         Ok(record) => record,
         Err(error) => {
