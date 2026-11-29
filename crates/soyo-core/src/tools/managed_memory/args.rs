@@ -125,10 +125,13 @@ fn invalid() -> BoundaryError {
         "Memory tool arguments are invalid or exceed their limits",
     )
 }
+/// Five years in seconds — the single source for both the `expires_in_seconds`
+/// validator and the tool schema `maximum`, so the two can never drift apart.
+const MAX_TTL_SECONDS: u64 = 5 * 365 * 24 * 3600;
 /// Accept a positive TTL bounded at five years so a fact never lives past a
 /// representable unix instant while rejecting `0` and absurd values.
 fn valid_ttl(seconds: u64) -> bool {
-    (1..=5 * 365 * 24 * 3600).contains(&seconds)
+    (1..=MAX_TTL_SECONDS).contains(&seconds)
 }
 fn page(
     max_bytes: Option<usize>,
@@ -309,7 +312,7 @@ pub(super) fn definitions(
         "text":{"type":"string","minLength":1,"maxLength":memory.max_fact_bytes},
         "aliases":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":256}},
         "derived_from":{"type":"array","maxItems":32,"items":id("fact_")},
-        "expires_in_seconds":{"type":"integer","minimum":1,"maximum":157680000},
+        "expires_in_seconds":{"type":"integer","minimum":1,"maximum":MAX_TTL_SECONDS},
         "evidence":{"type":"array","minItems":1,"maxItems":limits.max_evidence_per_fact,"items":evidence}},
         "required":["kind","text","evidence"],"additionalProperties":false});
     let page_bytes = json!({"type":"integer","minimum":1,"maximum":queries.max_page_bytes});
