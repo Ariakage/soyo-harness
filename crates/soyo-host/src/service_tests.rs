@@ -223,7 +223,7 @@ backend = "host"
         let root = tempfile::tempdir().unwrap();
         let cfg = test_config(root.path());
         let state = HostService::with_config(cfg);
-        let page = state.list_sessions_page(Some(1)).await.unwrap();
+        let page = state.list_sessions_page(Some(1), false).await.unwrap();
         assert_eq!(page.page, 1);
         assert!(page.items.is_empty());
     }
@@ -1518,5 +1518,141 @@ scopes = ["docs:read"]
             "{}",
             err.code
         );
+    }
+
+    /// Archive/restore round-trip through the service: the session disappears
+    /// from the default page, stays fully listed with `include_archived`, and
+    /// restore brings it back — ordering fields are untouched.
+    #[tokio::test]
+    async fn archive_unarchive_roundtrip_via_service() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["archivable".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt(submit_params("make a session"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = res.session_id.clone();
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        // Release the runtime's claim on the session before archiving.
+        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+
+        state.set_session_archived(&session_id, true).await.unwrap();
+        let active_page = state.list_sessions_page(Some(1), false).await.unwrap();
+        assert!(active_page.items.iter().all(|i| i.id != session_id));
+        let full_page = state.list_sessions_page(Some(1), true).await.unwrap();
+        let row = full_page
+            .items
+            .iter()
+            .find(|i| i.id == session_id)
+            .expect("archived session must still list with include_archived");
+        assert!(row.archived_at.is_some());
+
+        // Re-archiving keeps the first timestamp.
+        let first_stamp = row.archived_at.unwrap();
+        state.set_session_archived(&session_id, true).await.unwrap();
+        let again = state.list_sessions_page(Some(1), true).await.unwrap();
+        assert_eq!(
+            again.items.iter().find(|i| i.id == session_id).unwrap().archived_at,
+            Some(first_stamp)
+        );
+
+        state.set_session_archived(&session_id, false).await.unwrap();
+        let restored = state.list_sessions_page(Some(1), false).await.unwrap();
+        let row = restored
+            .items
+            .iter()
+            .find(|i| i.id == session_id)
+            .expect("restored session returns to the active page");
+        assert!(row.archived_at.is_none());
+    }
+
+    /// Deleting a session removes it from every listing and fails closed when
+    /// the id does not exist or is malformed.
+    #[tokio::test]
+    async fn delete_session_via_service_removes_rows_and_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["deletable".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt(submit_params("make a session"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = res.session_id.clone();
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+
+        state.delete_session(&session_id).await.unwrap();
+        let page = state.list_sessions_page(Some(1), true).await.unwrap();
+        assert!(page.items.iter().all(|i| i.id != session_id));
+        // The durable record is gone as well.
+        let record = state.get_session(&session_id).await.unwrap();
+        assert!(record.is_null());
+
+        // Deleting again reports a missing session rather than succeeding.
+        let err = state.delete_session(&session_id).await.unwrap_err();
+        assert_eq!(err.code, "session_not_found");
+        // Malformed ids are rejected before touching storage.
+        let err = state.delete_session("not-a-session-id").await.unwrap_err();
+        assert_eq!(err.code, "invalid_session_id");
+    }
+
+    /// A session still tracked by a connection refuses both archive and
+    /// delete with `session_busy`; release restores availability.
+    #[tokio::test]
+    async fn archive_and_delete_refuse_tracked_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["tracked".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt(submit_params("make a session"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = res.session_id.clone();
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        // The slot is still tracked (no release) — both operations refuse.
+        let err = state.set_session_archived(&session_id, true).await.unwrap_err();
+        assert_eq!(err.code, "session_busy");
+        let err = state.delete_session(&session_id).await.unwrap_err();
+        assert_eq!(err.code, "session_busy");
+
+        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+        state.set_session_archived(&session_id, true).await.unwrap();
     }
 }

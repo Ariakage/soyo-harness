@@ -730,6 +730,12 @@ pub struct SessionItemDto {
     #[specta(type = Number)]
     pub updated_at: i64,
     pub last_status: Option<String>,
+    /// Unix timestamp of archiving; absent for active sessions. Archived
+    /// sessions stay readable, resumable and restorable — archiving is
+    /// reversible metadata, never deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Number>)]
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -630,7 +630,34 @@ async fn dispatch(
             let page = param_opt(&params, "page")
                 .and_then(Value::as_u64)
                 .map(|v| v as u32);
-            service.list_sessions_page(page).await.and_then(ok)
+            let include_archived = param_opt(&params, "include_archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            service
+                .list_sessions_page(page, include_archived)
+                .await
+                .and_then(ok)
+        }
+        "archive_session" => {
+            let r = async {
+                let session_id = param_string(&params, "session_id")?;
+                service.set_session_archived(session_id, true).await
+            };
+            r.await.and_then(|_| ok(Value::Null))
+        }
+        "unarchive_session" => {
+            let r = async {
+                let session_id = param_string(&params, "session_id")?;
+                service.set_session_archived(session_id, false).await
+            };
+            r.await.and_then(|_| ok(Value::Null))
+        }
+        "delete_session" => {
+            let r = async {
+                let session_id = param_string(&params, "session_id")?;
+                service.delete_session(session_id).await
+            };
+            r.await.and_then(|_| ok(Value::Null))
         }
         "usage_stats" => {
             let days = param_opt(&params, "days")

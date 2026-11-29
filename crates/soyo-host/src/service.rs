@@ -704,6 +704,7 @@ impl HostService {
     pub async fn list_sessions_page(
         &self,
         page: Option<u32>,
+        include_archived: bool,
     ) -> Result<SessionPageDto, DesktopError> {
         let page_num = page.unwrap_or(1).max(1);
         let offset = u64::from(page_num - 1) * SESSIONS_PAGE_SIZE;
@@ -714,8 +715,9 @@ impl HostService {
         })
         .await
         .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+        let archived_filter = if include_archived { None } else { Some(false) };
         let summaries = store
-            .list_sessions(offset, SESSIONS_PAGE_SIZE, Some(false))
+            .list_sessions(offset, SESSIONS_PAGE_SIZE, archived_filter)
             .await
             .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
         let items = summaries
@@ -2572,6 +2574,84 @@ impl HostService {
         })
     }
 
+    /// Archive or restore one session (`archive_session` / `unarchive_session`).
+    /// Archiving is reversible metadata — the row, messages and runs are
+    /// untouched and a restored session resumes exactly as before. Sessions
+    /// currently tracked by a live connection refuse with `session_busy`, since
+    /// hiding a session out from under its active runtime would be incoherent.
+    pub async fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+    ) -> Result<(), DesktopError> {
+        let secrets = self.current_secrets();
+        let parsed_id = session::parse_id(session_id).map_err(|err| {
+            DesktopError::new(
+                "invalid_session_id",
+                redaction::redact_str(&err.to_string(), &secrets),
+            )
+        })?;
+        {
+            let guard = self.inner.lock().await;
+            if guard.sessions.contains_key(&parsed_id) {
+                return Err(DesktopError::new(
+                    "session_busy",
+                    "Session is in use; release it before archiving",
+                ));
+            }
+        }
+        let cfg = self.require_config().await?;
+        let store = offload_boundary(move || {
+            session::open(&cfg).map_err(|err| BoundaryError::new("storage_error", err.to_string()))
+        })
+        .await
+        .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+        store
+            .set_session_archived(parsed_id, archived)
+            .await
+            .map_err(|err| DesktopError::from_boundary(&err, &secrets))
+    }
+
+    /// Irreversibly delete one session and every dependent row (`delete_session`).
+    /// The operation fails closed with `session_busy` whenever the session is
+    /// tracked by a connection or its exclusive lock cannot be acquired (a live
+    /// or crashed runtime may still own it); the delete itself runs in a single
+    /// transaction while the lock is held so a runtime can never start against
+    /// a half-deleted session.
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), DesktopError> {
+        let secrets = self.current_secrets();
+        let parsed_id = session::parse_id(session_id).map_err(|err| {
+            DesktopError::new(
+                "invalid_session_id",
+                redaction::redact_str(&err.to_string(), &secrets),
+            )
+        })?;
+        {
+            let guard = self.inner.lock().await;
+            if guard.sessions.contains_key(&parsed_id) {
+                return Err(DesktopError::new(
+                    "session_busy",
+                    "Session is in use; release it before deleting",
+                ));
+            }
+        }
+        let cfg = self.require_config().await?;
+        let store = offload_boundary(move || {
+            session::open(&cfg).map_err(|err| BoundaryError::new("storage_error", err.to_string()))
+        })
+        .await
+        .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+        // Hold the exclusive lock across the whole transaction. A concurrent
+        // resume/start fails to acquire it and never observes partial state;
+        // the lock file itself is removed by `delete_session` afterwards.
+        let lock = store
+            .lock_session(parsed_id)
+            .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+        let outcome = store.delete_session(parsed_id).await;
+        drop(lock);
+        outcome.map_err(|err| DesktopError::from_boundary(&err, &secrets))
+    }
+
     /// Load one session's durable record by id (`get_session`). Returns the
     /// `Session` JSON with registered secrets redacted; null when absent.
     pub async fn get_session(&self, session_id: &str) -> Result<Value, DesktopError> {
@@ -3581,6 +3661,7 @@ fn redact_summary(summary: SessionSummary, secrets: &[String]) -> SessionItemDto
         last_status: summary
             .last_status
             .map(|status| format!("{status:?}").to_lowercase()),
+        archived_at: summary.archived_at,
     }
 }
 
