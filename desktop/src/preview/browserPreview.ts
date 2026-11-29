@@ -214,16 +214,6 @@ mindmap
   ],
 };
 
-const HOME_EMPTY_SESSION: ActiveSessionDto_Serialize = {
-  ...CONVERSATION_SESSION,
-  id: "01930000-0000-7000-8000-000000000000",
-  title: "New session",
-  work_mode: "work",
-  messages: [],
-  todos: [],
-  last_usage: null,
-};
-
 const SUBAGENT_SHOWCASE_SESSION: ActiveSessionDto_Serialize = {
   ...CONVERSATION_SESSION,
   id: "01930000-0000-7000-8000-000000000010",
@@ -337,9 +327,11 @@ export function setPreviewScene(scene: PreviewScene): void {
 }
 
 function buildBootstrap(scene: PreviewScene): BootstrapStateDto_Serialize {
+  // The home scene is a draft that exists only in the window: sessions are
+  // created lazily on the first prompt, so the helper reports no session.
   const session =
     scene === "home"
-      ? HOME_EMPTY_SESSION
+      ? null
       : scene === "subagent"
         ? SUBAGENT_SHOWCASE_SESSION
         : scene === "markdown"
@@ -355,7 +347,7 @@ function buildBootstrap(scene: PreviewScene): BootstrapStateDto_Serialize {
     selected_model: "claude-sonnet-4-5",
     context_window_tokens: 200000,
     thinking_effort: "medium",
-    work_mode: session.work_mode,
+    work_mode: session?.work_mode ?? "work",
     pending_mode: null,
     permission_mode: "auto",
     sandbox_backend: "seatbelt",
@@ -387,12 +379,14 @@ function buildBootstrap(scene: PreviewScene): BootstrapStateDto_Serialize {
 function simulateRunStream(
   prompt: string,
   channel: Channel<DesktopStreamEnvelope_Deserialize>,
-  abortToken: { cancelled: boolean }
+  abortToken: { cancelled: boolean },
+  targetSessionId?: string
 ) {
   const sessionId =
-    currentScene === "markdown"
+    targetSessionId ??
+    (currentScene === "markdown"
       ? MARKDOWN_SHOWCASE_SESSION.id
-      : CONVERSATION_SESSION.id;
+      : CONVERSATION_SESSION.id);
   const runId = `run_preview_${Date.now()}`;
   const reqId = `req_${Date.now()}`;
   const callId = `call_exec_${Date.now()}`;
@@ -798,10 +792,19 @@ export function installBrowserPreviewMock(): boolean {
   };
   const pendingCheckpointActions = new Map<string, string>();
 
+  // Sessions created lazily by submitting a draft with no session id; the
+  // mock mirrors the helper by materializing the session at first submit and
+  // carrying it in subsequent bootstraps.
+  const createdSessions = new Map<string, ActiveSessionDto_Serialize>();
+
   const currentBootstrapState = (): BootstrapStateDto_Serialize => {
     const base = buildBootstrap(currentScene);
     const chosenProfile =
       base.profiles.find((p) => p.name === previewProfile) ?? base.profiles[0];
+    const latestCreated =
+      createdSessions.size > 0
+        ? [...createdSessions.values()][createdSessions.size - 1]
+        : null;
     return {
       ...base,
       workspace: previewWorkspace,
@@ -813,6 +816,9 @@ export function installBrowserPreviewMock(): boolean {
       sandbox_backend: previewBackend,
       auto_compact: previewAutoCompact,
       auto_compact_trigger_tokens: previewTriggerTokens,
+      ...(latestCreated && currentScene === "home"
+        ? { session: latestCreated }
+        : {}),
     };
   };
 
@@ -820,8 +826,18 @@ export function installBrowserPreviewMock(): boolean {
     switch (cmd) {
       case "list_sessions": {
         const page = (args as { page?: number } | undefined)?.page ?? 1;
+        const createdItems = [...createdSessions.values()].map((session) => ({
+          id: session.id,
+          workspace: session.workspace,
+          work_mode: session.work_mode,
+          profile: session.profile,
+          title: session.title,
+          updated_at: Math.floor(Date.now() / 1000),
+          last_status: "completed",
+        }));
         return {
           ...samplePage,
+          items: [...createdItems, ...samplePage.items],
           page: page ?? 1,
         };
       }
@@ -874,7 +890,32 @@ export function installBrowserPreviewMock(): boolean {
         const abortToken = { cancelled: false };
         activeAbort = abortToken;
         lastChannel = payload.onEvent;
-        simulateRunStream(payload.prompt, payload.onEvent, abortToken);
+        if (!payload.sessionId && !createdSessions.has(activeSid)) {
+          createdSessions.set(activeSid, {
+            ...CONVERSATION_SESSION,
+            id: activeSid,
+            title: payload.prompt.slice(0, 60),
+            messages: [
+              {
+                id: `m-user-created-${Date.now()}`,
+                role: "user",
+                label: "You",
+                text: payload.prompt,
+                streaming: false,
+                truncated: false,
+                tool_call_id: null,
+                tool_name: null,
+                tool_summary: null,
+                tool_ok: null,
+                media_refs: [],
+              },
+              ...CONVERSATION_SESSION.messages.filter(
+                (m) => m.role !== "user"
+              ),
+            ],
+          });
+        }
+        simulateRunStream(payload.prompt, payload.onEvent, abortToken, activeSid);
         return {
           action: "started",
           session_id: activeSid,

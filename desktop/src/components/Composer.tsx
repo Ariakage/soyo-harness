@@ -289,6 +289,12 @@ export function Composer({
   useEffect(() => {
     if (!draftSeed) return;
     setDraft(draftSeed.text);
+    // The seed may be the store-backed `restoredDraft` (a failed first
+    // submission that must survive the home→conversation remount); consume
+    // it so it cannot re-seed a later composer.
+    if (useAppStore.getState().restoredDraft?.nonce === draftSeed.nonce) {
+      useAppStore.getState().clearRestoredDraft();
+    }
     const el = textareaRef.current;
     if (el) {
       el.focus();
@@ -468,11 +474,21 @@ export function Composer({
       return;
     }
     setSending(true);
+    // Clear the draft optimistically so the message cannot be resent and the
+    // composer is ready for the next input immediately; `submitPrompt` in the
+    // store inserts the user bubble before awaiting the helper response, so
+    // by the time this resolves the bubble is already in the stream. Restore
+    // the draft only when the submission failed (nothing was sent). The first
+    // submission of a fresh draft-session remounts this composer (home →
+    // conversation) when it succeeds, so the restore is delegated to the
+    // store-backed `restoredDraft` seed, which survives the remount.
+    const submitted = trimmed;
+    setDraft("");
+    setActivePopover(null);
     try {
-      const ok = await onSubmit(trimmed);
-      if (ok) {
-        setDraft("");
-        setActivePopover(null);
+      const ok = await onSubmit(submitted);
+      if (!ok) {
+        useAppStore.getState().setRestoredDraft(submitted);
       }
     } finally {
       setSending(false);

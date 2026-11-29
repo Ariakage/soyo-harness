@@ -186,6 +186,7 @@ export function App() {
   const submitMode = useAppStore((s) => s.submitMode);
   const queuedPrompt = useAppStore((s) => s.queuedPrompt);
   const compactionPending = useAppStore((s) => s.compactionPending);
+  const restoredDraft = useAppStore((s) => s.restoredDraft);
   const configChangeSessionId = useAppStore((s) => s.configChangeSessionId);
   const recoveryBanner = useAppStore((s) => s.recoveryBanner);
   const error = useAppStore((s) => s.error);
@@ -254,6 +255,8 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [languageOpen, setLanguageOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  // When set, the export dialog targets this session instead of the active
+  // one (context-menu export of a recents entry).
   const [searchOverlayOpen, setSearchOverlayOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [browserPaneOpen, setBrowserPaneOpen] = useState(false);
@@ -1428,6 +1431,7 @@ export function App() {
                     submitMode={submitMode}
                     stagedAttachments={stagedAttachments}
                     forcePopover={forceComposerPopover}
+                    draftSeed={restoredDraft}
                     onSubmit={async (prompt) => {
                       setForceHome(false);
                       return submitPrompt(prompt);
@@ -1734,7 +1738,7 @@ export function App() {
                   contextEstimated={composerContextEstimated}
                   stagedAttachments={stagedAttachments}
                   forcePopover={forceComposerPopover}
-                  draftSeed={editDraft}
+                  draftSeed={restoredDraft ?? editDraft}
                   onSubmit={(prompt) => submitPrompt(prompt)}
                   onCancel={cancelActiveRun}
                   onCompact={compactCurrentSession}

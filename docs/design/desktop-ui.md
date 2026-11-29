@@ -191,6 +191,15 @@
 | Settings › Observe · 诊断（`1280×840`） | [settings-observe-diagnose-dark-1280x840.png](screenshots/desktop/settings-observe-diagnose-dark-1280x840.png) | — |
 | Settings › Observe · 报告（`1280×840`） | [settings-observe-report-dark-1280x840.png](screenshots/desktop/settings-observe-report-dark-1280x840.png) | — |
 
+
+惰性会话创建（2026-11-29 起）：点击 New session 只进入本地草稿态（即 Home 空态），在最近列表不产生任何条目；第一条消息真正发出时才创建会话并以首条消息派生标题进入 Recents。以下截图按同一无头 CDP 流程补拍，覆盖「草稿未发送」「发送后会话落列」两个关键状态：
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 新会话草稿态（已输入未发送，`1280×840`） | [lazy-draft-typed-dark-1280x840.png](screenshots/desktop/lazy-draft-typed-dark-1280x840.png) | — |
+| 新会话草稿态（空输入，`1280×840`） | — | [lazy-draft-empty-light-1280x840.png](screenshots/desktop/lazy-draft-empty-light-1280x840.png) |
+| 首条消息发出后会话落列（`1280×840`） | [lazy-session-created-dark-1280x840.png](screenshots/desktop/lazy-session-created-dark-1280x840.png) | — |
+
 ---
 
 ## 8. D-075／D-076 设计基线（已实施）
@@ -398,7 +407,7 @@
 
 **侧栏导航行为**：
 
-- New session（⌘N）：新建会话。
+- New session（⌘N）：进入新会话草稿态（Home 空态）。会话此时不写入宿主——直到第一条消息真正发出才创建；放弃草稿（切换会话、再次点击 New session）不会在最近列表留下任何痕迹。
 - Search（⌘K）：打开覆盖式搜索，范围为会话标题与内容。
 - Sessions：打开会话浏览器。
 - Memory、MCP & credentials：分别打开设置中的对应页。

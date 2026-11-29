@@ -1963,4 +1963,148 @@ describe("App Stage 3 runtime integration", () => {
       expect(experimental.code_intel_enabled).toBe(true);
     });
   });
+
+  it("creates sessions lazily: new session makes no RPC, first prompt creates and adopts it", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    const newSessionId = "01930000-0000-7000-8000-0000000000ff";
+    let capturedChannel: {
+      onmessage: (message: DesktopStreamEnvelope_Deserialize) => void;
+    } | null = null;
+    const submittedArgs: Record<string, unknown>[] = [];
+
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return bootless;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "submit_prompt") {
+        submittedArgs.push(args ?? {});
+        capturedChannel = args?.onEvent as typeof capturedChannel;
+        setTimeout(() => {
+          capturedChannel?.onmessage({
+            kind: "run_completed",
+            data: {
+              status: "completed",
+              summary_line: "claude-sonnet-4-5 · completed",
+              todos: [],
+              error: null,
+            },
+          });
+        }, 10);
+        return {
+          action: "started",
+          session_id: newSessionId,
+          run_id: "run_lazy_1",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+    expect(useAppStore.getState().sessionId).toBeNull();
+
+    // Clicking "New session" on an untouched draft is a no-op: no host-side
+    // session may be created, and nothing may appear in the recents list.
+    invokeMock.mockClear();
+    fireEvent.click(screen.getAllByRole("button", { name: /^new session/i })[0]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invokeMock).not.toHaveBeenCalledWith("new_session", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("list_sessions", expect.anything());
+    expect(useAppStore.getState().sessionId).toBeNull();
+
+    // The first prompt carries no session id; the helper creates the session
+    // and the store adopts the returned id.
+    const input = screen.getByLabelText("Prompt input");
+    fireEvent.change(input, { target: { value: "First lazy prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(submittedArgs.length).toBe(1);
+      expect(submittedArgs[0]).toMatchObject({
+        prompt: "First lazy prompt",
+        sessionId: null,
+      });
+      expect(useAppStore.getState().sessionId).toBe(newSessionId);
+    });
+
+    // Once the run settles, the recents refresh picks up the created session
+    // and the bootstrap refresh leaves the adopted session state untouched.
+    await waitFor(() => {
+      expect(useAppStore.getState().runActive).toBe(false);
+    });
+  });
+
+  it("discards an abandoned draft without touching the recents list when switching sessions", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_bootstrap_state") return bootless;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "resume_session") {
+        return {
+          bootstrap: sampleBootstrap(),
+          recovered_runs: 0,
+          recovered_tools: 0,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+
+    // Type but never send, then switch to an existing session: the draft is
+    // abandoned silently — no new_session call, no recents churn.
+    const input = screen.getByLabelText("Prompt input");
+    fireEvent.change(input, { target: { value: "Never sent" } });
+    invokeMock.mockClear();
+
+    fireEvent.click(screen.getByText("Inspect workspace"));
+    await waitFor(() => {
+      expect(useAppStore.getState().sessionId).toBe(
+        "01930000-0000-7000-8000-000000000001"
+      );
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith("new_session", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("submit_prompt", expect.anything());
+  });
+
+  it("keeps the unsubmitted text as a restored draft when the first submission fails", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_bootstrap_state") return bootless;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "submit_prompt") {
+        throw { code: "helper_io", message: "helper unavailable" };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+
+    const input = screen.getByLabelText("Prompt input");
+    fireEvent.change(input, { target: { value: "Keep my text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(useAppStore.getState().error?.code).toBe("helper_io");
+    });
+    // No session was created; the user bubble was rolled back and the draft
+    // text survives via the store-backed restored-draft seed.
+    expect(useAppStore.getState().sessionId).toBeNull();
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Prompt input") as HTMLTextAreaElement).value
+      ).toBe("Keep my text");
+    });
+  });
+
 });

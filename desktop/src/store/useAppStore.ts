@@ -104,6 +104,10 @@ export interface AppState {
   inspectorOpenPref: boolean | null;
   helperReconnecting: boolean;
   error: DesktopError | null;
+  /** One-shot composer seed for text that must survive the home→conversation
+   * remount — e.g. a first submission that failed before creating the
+   * session. Consumed (cleared) as soon as a composer adopts it. */
+  restoredDraft: { text: string; nonce: number } | null;
 
   initApp: () => Promise<void>;
   reconnectHelper: () => Promise<void>;
@@ -147,6 +151,8 @@ export interface AppState {
   setInspectorOpenPref: (inspectorOpen: boolean) => Promise<void>;
   applySystemThemeChange: () => void;
   clearError: () => void;
+  setRestoredDraft: (text: string) => void;
+  clearRestoredDraft: () => void;
   handleStreamEnvelope: (envelope: DesktopStreamEnvelope_Deserialize) => void;
 }
 
@@ -632,24 +638,37 @@ export const useAppStore = create<AppState>((set, get) => {
     inspectorOpenPref: null,
     helperReconnecting: false,
     error: null,
+    restoredDraft: null,
 
     applyBootstrap: (boot) => {
-      set((state) => ({
-        bootstrap: boot,
-        workMode: boot.work_mode,
-        pendingMode: boot.pending_mode,
-        permissionMode: boot.permission_mode,
-        runActive: boot.run_active,
-        activeRunId: boot.active_run_id,
-        helperReconnecting: false,
-        error: null,
-        ...(boot.session &&
-        (boot.session.id !== state.sessionId || !state.runActive)
-          ? applySessionDto(boot.session)
-          : boot.session === null
-            ? applySessionDto(null)
-            : {}),
-      }));
+      set((state) => {
+        // A null session id means a local draft that exists only in this
+        // window; the helper does not know about it until the first prompt
+        // is submitted. Bootstrap refreshes must not reset draft-local state
+        // (work mode, title, empty stream) or clobber the in-flight stream
+        // of the session being created right now.
+        const draftLocal = state.sessionId === null;
+        return {
+          bootstrap: boot,
+          ...(draftLocal
+            ? {}
+            : {
+                workMode: boot.work_mode,
+                pendingMode: boot.pending_mode,
+                permissionMode: boot.permission_mode,
+              }),
+          runActive: boot.run_active,
+          activeRunId: boot.active_run_id,
+          helperReconnecting: false,
+          error: null,
+          ...(boot.session &&
+          (boot.session.id !== state.sessionId || !state.runActive)
+            ? applySessionDto(boot.session)
+            : boot.session === null && !draftLocal
+              ? applySessionDto(null)
+              : {}),
+        };
+      });
       ensureRunStatePoll();
     },
 
@@ -839,34 +858,40 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+
     startNewSession: async () => {
-      try {
-        const res = await commands.newSession();
-        if (res.status === "ok") {
-          set({
-            ...applySessionDto(res.data),
-            thinkingEntries: [],
-            contextEntries: [],
-            contextSkillsCount: null,
-            contextEstimated: false,
-            summaryLine: null,
-            pendingApproval: null,
-            pendingInput: null,
-            stagedAttachments: [],
-            queuedPrompt: null,
-            streamOwned: false,
-            compactionPending: false,
-            configChangeSessionId: null,
-            recoveryBanner: null,
-            error: null,
-          });
-          await get().refreshSessions(1);
-        } else {
-          set({ error: res.error });
-        }
-      } catch (err) {
-        reportError(normalizeError(err));
+      // Lazy creation: the session only exists host-side once the first
+      // prompt is submitted (`submit_prompt` with no session id creates it).
+      // Until then this is a local draft — abandoning it must leave no trace
+      // in the recents list, so no RPC is made here. The draft itself lives
+      // in the Composer and is unmounted with the conversation view, so a
+      // typed-but-unsent draft disappears with the session switch naturally.
+      if (
+        get().sessionId === null &&
+        get().messages.length === 0 &&
+        get().stagedAttachments.length === 0 &&
+        !get().runActive
+      ) {
+        return;
       }
+      set({
+        ...applySessionDto(null),
+        thinkingEntries: [],
+        contextEntries: [],
+        contextSkillsCount: null,
+        contextEstimated: false,
+        summaryLine: null,
+        pendingApproval: null,
+        pendingInput: null,
+        stagedAttachments: [],
+        queuedPrompt: null,
+        streamOwned: false,
+        compactionPending: false,
+        configChangeSessionId: null,
+        recoveryBanner: null,
+        error: null,
+        restoredDraft: null,
+      });
     },
 
     stageAttachments: async (paths) => {
@@ -953,6 +978,25 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const channel = createEventChannel();
       const targetSessionId = get().sessionId;
+      // Insert the user bubble BEFORE awaiting the helper. The helper spawns
+      // the runtime before answering the streaming RPC, so the first
+      // model.text_delta can otherwise arrive ahead of the user bubble and
+      // leave the reply visually above the question. Removing the bubble on
+      // failure keeps the stream honest when nothing was actually sent.
+      const optimisticId = `user:pending:${Date.now()}`;
+      const optimisticUser: DesktopMessage = {
+        id: optimisticId,
+        role: "user",
+        label: "You",
+        text: sanitizeDisplayText(trimmed),
+        streaming: false,
+        truncated: false,
+        mediaRefs: [],
+      };
+      set((state) => ({
+        error: null,
+        messages: trimMessages([...state.messages, optimisticUser]),
+      }));
       try {
         const res = await commands.submitPrompt(
           trimmed,
@@ -961,18 +1005,12 @@ export const useAppStore = create<AppState>((set, get) => {
           channel
         );
         if (res.status !== "ok") {
+          set((state) => ({
+            messages: state.messages.filter((m) => m.id !== optimisticId),
+          }));
           reportError(res.error);
           return false;
         }
-        const userMessage: DesktopMessage = {
-          id: `user:${res.data.run_id}:${Date.now()}`,
-          role: "user",
-          label: res.data.action === "steered" ? "Steer" : "You",
-          text: sanitizeDisplayText(trimmed),
-          streaming: false,
-          truncated: false,
-          mediaRefs: [],
-        };
         const recoveryParts: string[] = [];
         if ((res.data.recovered_runs ?? 0) > 0) {
           recoveryParts.push(`${res.data.recovered_runs} interrupted run(s)`);
@@ -983,7 +1021,19 @@ export const useAppStore = create<AppState>((set, get) => {
         // A "steered" submission attaches to a run this window may not own:
         // keep streamOwned untouched there so a foreign run keeps polling.
         const steered = res.data.action === "steered";
+        const finalLabel = steered ? "Steer" : "You";
+        const finalId = `user:${res.data.run_id}:${Date.now()}`;
+        const createdSession = targetSessionId === null && !steered;
         set((state) => ({
+          // The first submission of a draft creates the session host-side;
+          // adopt the work-mode/permission snapshot the session was built
+          // with so per-session state does not leak into the next draft.
+          ...(createdSession
+            ? {
+                workMode: state.pendingMode ?? state.workMode,
+                pendingMode: null,
+              }
+            : {}),
           sessionId: res.data.session_id || state.sessionId,
           activeRunId: res.data.run_id,
           runActive: true,
@@ -996,11 +1046,19 @@ export const useAppStore = create<AppState>((set, get) => {
             recoveryParts.length > 0
               ? `Recovered ${recoveryParts.join(", ")}.`
               : state.recoveryBanner,
-          messages: trimMessages([...state.messages, userMessage]),
+          messages: state.messages.map((m) =>
+            m.id === optimisticId ? { ...m, id: finalId, label: finalLabel } : m
+          ),
         }));
         ensureRunStatePoll();
+        if (createdSession) {
+          void get().refreshSessions(1);
+        }
         return true;
       } catch (err) {
+        set((state) => ({
+          messages: state.messages.filter((m) => m.id !== optimisticId),
+        }));
         reportError(normalizeError(err));
         return false;
       }
@@ -1234,6 +1292,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+
     setTheme: async (theme) => {
       const state = get();
       const resolvedTheme = resolveTheme(theme);
@@ -1309,6 +1368,11 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     clearError: () => set({ error: null }),
+
+    setRestoredDraft: (text) =>
+      set({ restoredDraft: { text, nonce: Date.now() } }),
+
+    clearRestoredDraft: () => set({ restoredDraft: null }),
 
     handleStreamEnvelope: (envelope) => {
       set((state) => {
