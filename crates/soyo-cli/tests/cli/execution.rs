@@ -792,8 +792,14 @@ fn crashed_background_command_is_reported_unknown_and_never_replayed() {
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|v| v.get("pid").and_then(|p| p.as_i64()));
-    child.kill().unwrap();
-    child.wait().unwrap();
+    // Crash the executor, not the client. `soyo run` executes inside the
+    // helper daemon, so killing only the CLI lets the helper observe the
+    // disconnect and gracefully cancel the job — a known `cancelled` outcome
+    // written before the helper itself dies, which is exactly the window a
+    // loaded CI runner widens. The unknown-outcome contract being tested here
+    // covers a genuine executor crash, so the helper must die first: once it
+    // is dead no process can record the job result, and the child CLI is only
+    // a client whose own kill cannot write anything either.
     if let Some(pid) = helper_pid_val {
         let pid_str = pid.to_string();
         let _ = std::process::Command::new("/bin/kill")
@@ -811,6 +817,8 @@ fn crashed_background_command_is_reported_unknown_and_never_replayed() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    child.kill().unwrap();
+    child.wait().unwrap();
     release_tx.send(()).unwrap();
     let resumed = command(temp.path(), home.path())
         .arg("--config")
