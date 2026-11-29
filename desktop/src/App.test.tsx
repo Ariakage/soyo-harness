@@ -2211,4 +2211,73 @@ describe("App Stage 3 runtime integration", () => {
       "/workspace/ai-gateway",
     ]);
   });
+
+  it("does not pin the work mode snapshot ahead of the helper's session.created envelope", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    const newSessionId = "01930000-0000-7000-8000-0000000000ee";
+    let capturedChannel: {
+      onmessage: (message: DesktopStreamEnvelope_Deserialize) => void;
+    } | null = null;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return bootless;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "submit_prompt") {
+        capturedChannel = args?.onEvent as typeof capturedChannel;
+        setTimeout(() => {
+          capturedChannel?.onmessage({
+            kind: "schema_event",
+            data: {
+              schema_version: 1,
+              session_id: newSessionId,
+              run_id: "run_ws",
+              seq: 1,
+              timestamp: "2026-11-29T00:00:00Z",
+              payload: {
+                type: "run.started",
+                data: { work_mode: "work", permissions: "auto", profile: "default" },
+              },
+            },
+          });
+          capturedChannel?.onmessage({
+            kind: "run_completed",
+            data: {
+              status: "completed",
+              summary_line: "done",
+              todos: [],
+              error: null,
+            },
+          });
+        }, 10);
+        return { action: "started", session_id: newSessionId, run_id: "run_ws" };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+
+    // Simulate a pending mode switch that has not taken effect yet: the
+    // helper is still on the old mode and the new session will be created
+    // with `work` regardless of the pending `plan` display state.
+    act(() => {
+      useAppStore.setState({ pendingMode: "plan", workMode: "work" });
+    });
+
+    const input = screen.getByLabelText("Prompt input");
+    fireEvent.change(input, { target: { value: "first prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(useAppStore.getState().sessionId).toBe(newSessionId);
+    });
+    // X-05: the pending mode is cleared but never adopted as the session's
+    // work mode — the run.started envelope is authoritative.
+    await waitFor(() => {
+      expect(useAppStore.getState().pendingMode).toBeNull();
+      expect(useAppStore.getState().workMode).toBe("work");
+    });
+  });
 });

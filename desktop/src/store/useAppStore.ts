@@ -1082,16 +1082,13 @@ export const useAppStore = create<AppState>((set, get) => {
         const finalLabel = steered ? "Steer" : "You";
         const finalId = `user:${res.data.run_id}:${Date.now()}`;
         const createdSession = targetSessionId === null && !steered;
+        if (createdSession) {
+          // The helper created the session with its current config mode —
+          // `session.created` / `run.started` envelopes carry the authoritative
+          // `work_mode`; do not snapshot the pending (not yet effective) mode.
+          set({ pendingMode: null });
+        }
         set((state) => ({
-          // The first submission of a draft creates the session host-side;
-          // adopt the work-mode/permission snapshot the session was built
-          // with so per-session state does not leak into the next draft.
-          ...(createdSession
-            ? {
-                workMode: state.pendingMode ?? state.workMode,
-                pendingMode: null,
-              }
-            : {}),
           sessionId: res.data.session_id || state.sessionId,
           activeRunId: res.data.run_id,
           runActive: true,
