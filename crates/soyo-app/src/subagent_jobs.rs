@@ -271,6 +271,51 @@ pub async fn merge(
     }
 }
 
+/// Pause a queued or running persistent job. A running worker observes the
+/// pause through its control poll and stops before the next model or tool
+/// boundary; the store then records whether the interrupted attempt's outcome
+/// stayed unknown (`G-07`), in which case the job can no longer be resumed.
+pub async fn pause(
+    config: &soyo_core::config::Config,
+    raw: &str,
+) -> Result<SubagentSnapshot, BoundaryError> {
+    let persistence = open_subagent_persistence(config)?;
+    let (task, _) = load_job(config, raw).await?;
+    let task = persistence
+        .store()
+        .transition(task.id, TaskStatus::Paused, timestamp()?)
+        .await?;
+    let job = task.subagent.clone().ok_or_else(|| {
+        failure(
+            "subagent_not_found",
+            "persistent subagent job payload is missing",
+        )
+    })?;
+    Ok(job.snapshot(&task))
+}
+
+/// Requeue a cleanly paused persistent job. The store refuses the transition
+/// when the interrupted attempt left an unknown outcome behind, because
+/// requeuing it would bypass the explicit `resolve` gate (`G-07`).
+pub async fn resume(
+    config: &soyo_core::config::Config,
+    raw: &str,
+) -> Result<SubagentSnapshot, BoundaryError> {
+    let persistence = open_subagent_persistence(config)?;
+    let (task, _) = load_job(config, raw).await?;
+    let task = persistence
+        .store()
+        .transition(task.id, TaskStatus::Queued, timestamp()?)
+        .await?;
+    let job = task.subagent.clone().ok_or_else(|| {
+        failure(
+            "subagent_not_found",
+            "persistent subagent job payload is missing",
+        )
+    })?;
+    Ok(job.snapshot(&task))
+}
+
 /// Cancel a queued or running persistent job and optionally remove its isolated
 /// workspace. A running worker observes the cancellation through its control
 /// poll and stops before the next model or tool boundary.

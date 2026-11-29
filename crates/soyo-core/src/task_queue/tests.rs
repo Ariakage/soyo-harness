@@ -639,6 +639,197 @@ async fn transition_pauses_resumes_and_cancels_conservatively() {
 }
 
 #[tokio::test]
+async fn paused_after_unknown_interruption_cannot_resume() {
+    // `G-07`: pause→resume must not launder an unconfirmed interruption into
+    // a clean requeue. The operator's only exits are cancel/discard — or, for
+    // a task that reached `waiting_unknown` proper, an explicit resolve.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let mut task = record();
+    task.workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let task = store.create(task).await.unwrap();
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(60_000))
+        .await
+        .unwrap();
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_attempt(&lease, run_id, 1_500, "2026-11-24T03:00:00Z".into())
+        .await
+        .unwrap();
+    store.mark_running(&dispatch, &lease, 1_600).await.unwrap();
+    // The operator pauses the running task; the worker then reports a
+    // cancelled run whose outcome was never recorded.
+    let paused = store
+        .transition(task.id, TaskStatus::Paused, "2026-11-24T03:01:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(paused.status, TaskStatus::Paused);
+    let cancelled_run = TaskRunSummary {
+        run_id,
+        status: RunStatus::Cancelled,
+        stop_reason: Some("operator pause".into()),
+        text: None,
+        error_code: Some("cancelled".into()),
+        persistence_saved: true,
+        finished_at: "2026-11-24T03:02:00Z".into(),
+    };
+    let finished = store
+        .finish_attempt(
+            &lease,
+            &dispatch,
+            cancelled_run,
+            &metrics(),
+            "2026-11-24T03:02:01Z".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(finished.status, TaskStatus::Paused);
+    assert_eq!(
+        finished
+            .failure
+            .as_ref()
+            .map(|failure| failure.code.as_str()),
+        Some("task_outcome_unknown")
+    );
+    // Resume is refused: the interrupted attempt's side effects were never
+    // confirmed, so requeueing would bypass the resolve gate.
+    assert!(
+        store
+            .transition(task.id, TaskStatus::Queued, "2026-11-24T03:03:00Z".into())
+            .await
+            .is_err()
+    );
+    // The way forward is the same explicit resolution an unknown outcome
+    // would need anywhere else: `resolve --retry` requeues from the paused
+    // lineage, never implicitly.
+    let resolved = store
+        .resolve_unknown(task.id, true, "2026-11-24T03:03:30Z".into())
+        .await
+        .unwrap();
+    assert_eq!(resolved.status, TaskStatus::Queued);
+    assert!(resolved.failure.is_none());
+
+    // The same gate on a second interrupted attempt: cancel stays available
+    // as the explicit terminal exit.
+    let mut second = record();
+    second.workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let second = store.create(second).await.unwrap();
+    let lease = store
+        .acquire_lease(second.id, "worker".into(), 4_000, Some(60_000))
+        .await
+        .unwrap();
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_attempt(&lease, run_id, 4_500, "2026-11-24T03:04:00Z".into())
+        .await
+        .unwrap();
+    store.mark_running(&dispatch, &lease, 4_600).await.unwrap();
+    store
+        .transition(second.id, TaskStatus::Paused, "2026-11-24T03:05:00Z".into())
+        .await
+        .unwrap();
+    let cancelled_run = TaskRunSummary {
+        run_id,
+        status: RunStatus::Cancelled,
+        stop_reason: Some("operator pause".into()),
+        text: None,
+        error_code: Some("cancelled".into()),
+        persistence_saved: true,
+        finished_at: "2026-11-24T03:06:00Z".into(),
+    };
+    store
+        .finish_attempt(
+            &lease,
+            &dispatch,
+            cancelled_run,
+            &metrics(),
+            "2026-11-24T03:06:01Z".into(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .transition(second.id, TaskStatus::Queued, "2026-11-24T03:07:00Z".into())
+            .await
+            .is_err()
+    );
+    let cancelled = store
+        .transition(
+            second.id,
+            TaskStatus::Cancelled,
+            "2026-11-24T03:08:00Z".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, TaskStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn blocked_after_unknown_then_paused_cannot_resume() {
+    // `G-07` second leg: waiting_unknown → resolve (no retry) → Blocked →
+    // Paused → Queued must not reassemble a requeue path for unknown lineage.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let mut task = record();
+    task.workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let task = store.create(task).await.unwrap();
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(5_000))
+        .await
+        .unwrap();
+    let dispatch = store
+        .begin_attempt(&lease, RunId::new(), 1_500, "2026-11-24T04:00:00Z".into())
+        .await
+        .unwrap();
+    store.mark_running(&dispatch, &lease, 1_600).await.unwrap();
+    store
+        .recover_unknown(u64::MAX, "2026-11-24T04:05:00Z".into())
+        .await
+        .unwrap();
+    let blocked = store
+        .resolve_unknown(task.id, false, "2026-11-24T04:06:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(blocked.status, TaskStatus::Blocked);
+    let paused = store
+        .transition(task.id, TaskStatus::Paused, "2026-11-24T04:07:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(paused.status, TaskStatus::Paused);
+    assert!(
+        store
+            .transition(task.id, TaskStatus::Queued, "2026-11-24T04:08:00Z".into())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn cleanly_paused_task_still_resumes() {
+    // A queued (never-started) task paused and resumed keeps working: no
+    // attempt ever ran, so there is no unknown lineage to honor.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let mut task = record();
+    task.workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let task = store.create(task).await.unwrap();
+    store
+        .transition(task.id, TaskStatus::Paused, "2026-11-24T05:00:00Z".into())
+        .await
+        .unwrap();
+    let resumed = store
+        .transition(task.id, TaskStatus::Queued, "2026-11-24T05:01:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(resumed.status, TaskStatus::Queued);
+    assert!(resumed.failure.is_none());
+}
+
+#[tokio::test]
 async fn restart_preserves_state_and_marks_in_flight_unknown() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("workspace")).unwrap();

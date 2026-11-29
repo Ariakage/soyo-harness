@@ -70,6 +70,28 @@ fn parse_task(raw: &str) -> Result<TaskId, BoundaryError> {
     raw.parse()
 }
 
+/// `soyo task` only operates on ordinary task rows. Mutation commands must
+/// reject persistent-subagent rows (`G-07`): pausing or resuming a delegated
+/// Goal child sideways would strand the goal's own lease bookkeeping, and the
+/// same row is fully manageable through `soyo subagent` where the pause is
+/// wired into the worker's control poll.
+async fn reject_subagent_row(
+    config: &Config,
+    task_id: TaskId,
+    action: &str,
+) -> Result<(), BoundaryError> {
+    let task = soyo_app::task_queue::load_task(config, task_id).await?;
+    if task.run_kind != soyo_core::task_queue::TaskRunKind::Task {
+        return Err(failure(
+            "invalid_task_state",
+            &format!(
+                "`soyo task {action}` only applies to ordinary tasks; use `soyo subagent` for persistent subagent jobs"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn secrets(config: &Config) -> Result<Vec<String>, BoundaryError> {
     config
         .secret_env_names()
@@ -190,6 +212,7 @@ pub async fn run(action: &TaskAction, cli: &Cli, config: &Config) -> Result<u8, 
             return Ok(0);
         }
         TaskAction::Pause { task_id } => {
+            reject_subagent_row(config, parse_task(task_id)?, "pause").await?;
             let task = soyo_app::task_queue::transition_task(
                 config,
                 parse_task(task_id)?,
@@ -199,6 +222,7 @@ pub async fn run(action: &TaskAction, cli: &Cli, config: &Config) -> Result<u8, 
             json!({"schema_version":1,"data":{"task":task}})
         }
         TaskAction::Resume { task_id } => {
+            reject_subagent_row(config, parse_task(task_id)?, "resume").await?;
             let task = soyo_app::task_queue::transition_task(
                 config,
                 parse_task(task_id)?,
@@ -208,6 +232,7 @@ pub async fn run(action: &TaskAction, cli: &Cli, config: &Config) -> Result<u8, 
             json!({"schema_version":1,"data":{"task":task}})
         }
         TaskAction::Cancel { task_id } => {
+            reject_subagent_row(config, parse_task(task_id)?, "cancel").await?;
             let task = soyo_app::task_queue::transition_task(
                 config,
                 parse_task(task_id)?,

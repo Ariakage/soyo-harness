@@ -1091,6 +1091,18 @@ impl TaskStore {
                 record.failure = None;
             } else if requested_status == TaskStatus::Paused {
                 record.status = TaskStatus::Paused;
+                if dispatch_state == DispatchState::Unknown {
+                    // `G-07`: the operator interrupted this attempt, so the
+                    // worker never recorded its outcome — the dispatch is
+                    // unknown even though the task rows back to `Paused`. The
+                    // interruption itself was explicit, but the attempt's side
+                    // effects were never confirmed, so a plain resume must not
+                    // requeue it as if nothing happened.
+                    record.failure = Some(ErrorInfo {
+                        code: "task_outcome_unknown".into(),
+                        message: "the interrupted attempt's outcome was never recorded; resolve or discard it instead of resuming".into(),
+                    });
+                }
             }
             let _observed_requests = metrics
                 .execution_requests
@@ -1123,8 +1135,12 @@ impl TaskStore {
     }
 
     /// Operator-driven status transition. Pause is allowed from Queued, Running
-    /// or Blocked; resume only requeues a Paused task; cancel is allowed from
-    /// any non-terminal state. Unknown outcomes are never requeued here.
+    /// or Blocked; resume only requeues a Paused task whose interrupted attempt
+    /// left no unconfirmed lineage; cancel is allowed from any non-terminal
+    /// state. Unknown outcomes are never requeued here (`G-07`): a Paused task
+    /// whose last dispatch was marked `unknown` can only advance to Cancelled —
+    /// requeuing it would launder the explicit `resolve` gate through the
+    /// pause/resume pair.
     pub async fn transition(
         &self,
         task_id: TaskId,
@@ -1146,7 +1162,10 @@ impl TaskStore {
                     record.status,
                     TaskStatus::Queued | TaskStatus::Running | TaskStatus::Blocked
                 ),
-                TaskStatus::Queued => record.status == TaskStatus::Paused,
+                TaskStatus::Queued => {
+                    record.status == TaskStatus::Paused
+                        && !Self::paused_with_unknown_lineage(&transaction, task_id, &record)?
+                }
                 TaskStatus::Cancelled => !record.status.is_terminal(),
                 _ => false,
             };
@@ -1160,6 +1179,9 @@ impl TaskStore {
             if target == TaskStatus::Queued {
                 record.failure = None;
                 record.last_run_id = None;
+                // `last_result` is bound to the cleared Run identity as a
+                // pair; the attempt evidence lives in the dispatch history.
+                record.last_result = None;
                 record.remote_result = None;
             }
             record.updated_at = now;
@@ -1171,6 +1193,35 @@ impl TaskStore {
         })
         .await
         .map_err(|_| storage("task_storage", "Task storage worker failed"))?
+    }
+
+    /// Whether the paused record's interrupted attempt ended with an
+    /// unrecorded (unknown) outcome. Two independent signals are honored:
+    /// the failure marker written by `finish_attempt_inner`, and the durable
+    /// dispatch rows themselves — the latter also catches a worker that
+    /// disappeared without ever finishing, where recovery later marked the
+    /// dispatch `unknown` while the task was already paused.
+    fn paused_with_unknown_lineage(
+        transaction: &rusqlite::Transaction,
+        task_id: TaskId,
+        record: &TaskRecord,
+    ) -> Result<bool, BoundaryError> {
+        if record
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.code == "task_outcome_unknown")
+        {
+            return Ok(true);
+        }
+        let latest: Option<(i64, String)> = transaction
+            .query_row(
+                "SELECT attempt,state FROM task_dispatches WHERE task_id=?1 ORDER BY attempt DESC LIMIT 1",
+                [id(task_id.0)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        Ok(matches!(latest, Some((_, state)) if state == "unknown"))
     }
 
     /// Mark in-flight dispatches whose worker lease expired as `unknown` and
@@ -1406,6 +1457,9 @@ impl TaskStore {
     /// Resolve a task waiting on an unknown Run outcome. `retry` requeues the
     /// task for a fresh attempt; otherwise the task is blocked for external
     /// input. Only explicit resolution requeues — never automatic replay.
+    /// A paused task whose interrupted attempt ended unknown (`G-07`) resolves
+    /// through the same gate: it is the only way forward besides cancellation,
+    /// because a plain resume is refused for that lineage.
     pub async fn resolve_unknown(
         &self,
         task_id: TaskId,
@@ -1422,7 +1476,10 @@ impl TaskStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
             let mut record = load_connection(&transaction, task_id)?;
-            if record.status != TaskStatus::WaitingUnknown {
+            let resolvable = record.status == TaskStatus::WaitingUnknown
+                || (record.status == TaskStatus::Paused
+                    && Self::paused_with_unknown_lineage(&transaction, task_id, &record)?);
+            if !resolvable {
                 return Err(storage(
                     "invalid_task_state",
                     "Task is not waiting for an unknown Run outcome",
@@ -1432,6 +1489,12 @@ impl TaskStore {
                 record.status = TaskStatus::Queued;
                 record.failure = None;
                 record.last_run_id = None;
+                // The interrupted attempt's recorded outcome must be dropped
+                // as a pair with its Run identity: keeping `last_result`
+                // while clearing `last_run_id` violates the record invariant,
+                // and the attempt's evidence already lives in the dispatch
+                // history (state `unknown`), never only here.
+                record.last_result = None;
                 record.remote_result = None;
                 record.remote_dispatch_failures = 0;
             } else {
