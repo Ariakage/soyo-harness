@@ -387,6 +387,12 @@ pub struct RemoteWorkerInfo {
 
 /// Heartbeat answer: whether the lease was renewed and whether the owning side
 /// asks the worker to cancel the Run (pause/cancel).
+///
+/// Wire note (SR-08): a lost lease or a mismatched attempt is answered with a
+/// `task_lease_lost`/`task_dispatch_conflict` *error*, so a successful reply
+/// always carries `renewed: true` — the field is retained for wire-schema
+/// stability, and workers must treat the error path (not `renewed = false`)
+/// as the stop signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteHeartbeat {
     pub renewed: bool,

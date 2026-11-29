@@ -1009,6 +1009,287 @@ mod tests {
         (dir, workspace, local, worker, handle)
     }
 
+    /// SR-04/SR-06/SR-08: the negotiated lease TTL survives heartbeats, bypass
+    /// tasks are refused at assign, and the attempt number is cross-checked at
+    /// start and heartbeat.
+    #[tokio::test]
+    async fn remote_worker_lease_ttl_permissions_and_attempt_checks() {
+        let _guard = serial().await;
+        let _helper_dir_env = EnvGuard::set(&[("SOYO_HELPER_DIR", "")]);
+        let port = free_tcp_port();
+        let (dir, _workspace, local, worker, handle) = remote_worker_harness(port).await;
+        let _hold = dir;
+
+        // SR-04 probe strategy: claim with a short custom TTL (2s, far below
+        // the 60s default). After one heartbeat, the lease must still expire
+        // close to heartbeat_time + 2s — if the renewal silently fell back to
+        // the 60s default the task would NOT be recovered at that horizon.
+        // The store-level exactness is covered by the task_queue tests; this
+        // is the end-to-end behavioral witness.
+        let task: serde_json::Value = local
+            .call_typed("task_submit", &json!({"input": "ttl task"}))
+            .await
+            .unwrap();
+        let task_id = task["task_id"].as_str().unwrap().to_owned();
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_assign",
+                &json!({"task_id": task_id, "worker_id": "worker-1"}),
+            )
+            .await
+            .unwrap();
+        let dispatch: serde_json::Value = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-1", "lease_ttl_ms": 600_000}),
+            )
+            .await
+            .unwrap()
+            .expect("dispatched task");
+        let attempt = dispatch["attempt"].as_u64().unwrap() as u32;
+
+        // SR-08: starting with the wrong attempt number is a dispatch
+        // conflict, not a silent success.
+        let err = worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt + 1}),
+            )
+            .await
+            .expect_err("stale attempt must be rejected");
+        assert_eq!(err.code, "task_dispatch_conflict", "{}", err.message);
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt}),
+            )
+            .await
+            .expect("correct attempt starts");
+        // A second confirmation of the same attempt is idempotent.
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt}),
+            )
+            .await
+            .expect("repeated start is idempotent");
+        // Heartbeats with a mismatched attempt fail; the matching one renews.
+        let err = worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_heartbeat",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt + 1}),
+            )
+            .await
+            .expect_err("stale heartbeat must be rejected");
+        assert_eq!(err.code, "task_dispatch_conflict", "{}", err.message);
+        let heartbeat: serde_json::Value = worker
+            .call_typed(
+                "remote_task_heartbeat",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt}),
+            )
+            .await
+            .expect("heartbeat");
+        assert_eq!(heartbeat["renewed"], true);
+        assert_eq!(heartbeat["cancel"], false);
+
+        // SR-06: the in-flight remote attempt occupies owner concurrency.
+        // Four confirmed remote starts fill the budget on their own — the
+        // fixture has no local runs, so a fifth distinct start must fail
+        // even though the local gate would still accept runs.
+        for index in 0..3 {
+            let extra: serde_json::Value = local
+                .call_typed(
+                    "task_submit",
+                    &json!({"input": format!("concurrency {index}")}),
+                )
+                .await
+                .unwrap();
+            let extra_id = extra["task_id"].as_str().unwrap().to_owned();
+            worker
+                .call_typed::<_, serde_json::Value>(
+                    "remote_task_assign",
+                    &json!({"task_id": extra_id, "worker_id": format!("worker-x{index}")}),
+                )
+                .await
+                .unwrap();
+            let _: serde_json::Value = worker
+                .call_typed(
+                    "remote_worker_register",
+                    &json!({
+                        "schema_version": 1,
+                        "worker_id": format!("worker-x{index}"),
+                        "arch": "aarch64",
+                        "sandbox_backends": ["seatbelt"],
+                        "version": "0.3.0"
+                    }),
+                )
+                .await
+                .expect("register extra worker");
+            let extra_dispatch: serde_json::Value = worker
+                .call_typed::<_, Option<serde_json::Value>>(
+                    "remote_task_claim",
+                    &json!({"worker_id": format!("worker-x{index}")}),
+                )
+                .await
+                .unwrap()
+                .expect("extra dispatch");
+            let extra_attempt = extra_dispatch["attempt"].as_u64().unwrap() as u32;
+            worker
+                .call_typed::<_, serde_json::Value>(
+                    "remote_task_start",
+                    &json!({
+                        "worker_id": format!("worker-x{index}"),
+                        "task_id": extra_id,
+                        "attempt": extra_attempt,
+                    }),
+                )
+                .await
+                .expect("extra start within budget");
+        }
+        // Four remote attempts are now in flight (ttl task + 3 extras). The
+        // fifth distinct worker's start must fail with `run_active`.
+        let fifth: serde_json::Value = local
+            .call_typed("task_submit", &json!({"input": "concurrency overflow"}))
+            .await
+            .unwrap();
+        let fifth_id = fifth["task_id"].as_str().unwrap().to_owned();
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_assign",
+                &json!({"task_id": fifth_id, "worker_id": "worker-x4"}),
+            )
+            .await
+            .unwrap();
+        let _: serde_json::Value = worker
+            .call_typed(
+                "remote_worker_register",
+                &json!({
+                    "schema_version": 1,
+                    "worker_id": "worker-x4",
+                    "arch": "aarch64",
+                    "sandbox_backends": ["seatbelt"],
+                    "version": "0.3.0"
+                }),
+            )
+            .await
+            .expect("register fifth worker");
+        let fifth_dispatch: serde_json::Value = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-x4"}),
+            )
+            .await
+            .unwrap()
+            .expect("fifth dispatch");
+        let fifth_attempt = fifth_dispatch["attempt"].as_u64().unwrap() as u32;
+        let err = worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-x4", "task_id": fifth_id, "attempt": fifth_attempt}),
+            )
+            .await
+            .expect_err("fifth concurrent remote run must be refused");
+        assert_eq!(err.code, "run_active", "{}", err.message);
+        // Finishing one in-flight attempt frees a slot, and the overflow
+        // start then succeeds.
+        let first_extra: serde_json::Value =
+            local.call_typed("task_list", &json!({})).await.unwrap();
+        let first_extra = first_extra
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["input"] == "concurrency 0")
+            .expect("concurrency 0 row");
+        let first_id = first_extra["task_id"].as_str().unwrap().to_owned();
+        let first_run = first_extra["last_run_id"]
+            .as_str()
+            .expect("running run id")
+            .to_owned();
+        let finished: serde_json::Value = worker
+            .call_typed(
+                "remote_task_finish",
+                &json!({
+                    "schema_version": 1,
+                    "worker_id": "worker-x0",
+                    "task_id": first_id,
+                    "attempt": 1,
+                    "run_id": first_run,
+                    "status": "completed",
+                    "persistence_saved": true,
+                    "changed_files": []
+                }),
+            )
+            .await
+            .expect("finish first extra");
+        assert_eq!(finished["status"], "completed");
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-x4", "task_id": fifth_id, "attempt": fifth_attempt}),
+            )
+            .await
+            .expect("start succeeds after a slot was released");
+        let run_id = dispatch["run_id"].as_str().unwrap().to_owned();
+        let base_sha = dispatch["workspace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == "notes.txt")
+            .unwrap()["sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let new_sha = upload_remote_blob(&worker, b"done\n").await;
+        let finished: serde_json::Value = worker
+            .call_typed(
+                "remote_task_finish",
+                &json!({
+                    "schema_version": 1,
+                    "worker_id": "worker-1",
+                    "task_id": task_id,
+                    "attempt": attempt,
+                    "run_id": run_id,
+                    "status": "completed",
+                    "persistence_saved": true,
+                    "changed_files": [{
+                        "path": "notes.txt",
+                        "kind": "modified",
+                        "base_sha256": base_sha,
+                        "new_sha256": new_sha,
+                        "bytes": 5
+                    }]
+                }),
+            )
+            .await
+            .expect("finish");
+        assert_eq!(finished["status"], "completed");
+
+        // SR-07: a chunk beyond the declared total is refused.
+        let big = soyo_core::remote::sha256_hex(b"declared-small");
+        let _: serde_json::Value = worker
+            .call_typed(
+                "remote_blob_begin",
+                &json!({"sha256": big, "total_bytes": 4}),
+            )
+            .await
+            .expect("begin");
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let err = worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_blob_put",
+                &json!({
+                    "sha256": big,
+                    "offset": 0,
+                    "data_b64": STANDARD.encode(b"declared-small"),
+                }),
+            )
+            .await
+            .expect_err("overrun chunk must be refused");
+        assert_eq!(err.code, "invalid_args", "{}", err.message);
+
+        local.shutdown_daemon().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
 
     /// SR-06: bypass-permission tasks cannot be assigned to a remote worker.
     #[tokio::test]

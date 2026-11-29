@@ -1100,3 +1100,24 @@ async fn successful_attempt_start_resets_dispatch_failure_counter() {
     assert_eq!(reloaded.remote_dispatch_failures, 0);
 }
 
+#[tokio::test]
+async fn current_dispatch_returns_the_latest_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let task = store.create(record()).await.unwrap();
+    assert_eq!(store.current_dispatch(task.id).await.unwrap(), None);
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(60_000))
+        .await
+        .unwrap();
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_attempt(&lease, run_id, 1_000, "2026-11-29T00:01:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(dispatch.attempt, 1);
+    assert_eq!(
+        store.current_dispatch(task.id).await.unwrap(),
+        Some((1, run_id, DispatchState::Intent))
+    );
+}

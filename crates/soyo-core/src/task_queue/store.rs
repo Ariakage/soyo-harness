@@ -761,6 +761,49 @@ impl TaskStore {
     }
 
     /// Highest-attempt dispatch row for a task, for cross-checking the
+    /// attempt number a worker reports against the recorded dispatch
+    /// (SR-08). Returns `(attempt, run_id, state)` or `None` when the task
+    /// was never dispatched.
+    pub async fn current_dispatch(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<(u32, RunId, DispatchState)>, BoundaryError> {
+        let connection = self.connection.clone();
+        tokio::task::spawn_blocking(move || {
+            let connection = connection
+                .lock()
+                .map_err(|_| storage("task_storage", "Task database lock poisoned"))?;
+            let row: Option<(i64, String, String)> = connection
+                .query_row(
+                    "SELECT attempt,run_id,state FROM task_dispatches WHERE task_id=?1 ORDER BY attempt DESC LIMIT 1",
+                    [id(task_id.0)],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(sql_error)?;
+            row.map(|(attempt, run_id, state)| {
+                let attempt = u32::try_from(attempt)
+                    .map_err(|_| storage("task_corrupt", "Task dispatch attempt is invalid"))?;
+                let run_id = run_id
+                    .parse::<uuid::Uuid>()
+                    .map(RunId)
+                    .map_err(|_| storage("task_corrupt", "Task Run ID is invalid"))?;
+                let state = match state.as_str() {
+                    "intent" => DispatchState::Intent,
+                    "running" => DispatchState::Running,
+                    "completed" => DispatchState::Completed,
+                    "failed" => DispatchState::Failed,
+                    "unknown" => DispatchState::Unknown,
+                    "expired" => DispatchState::Expired,
+                    _ => return Err(storage("task_corrupt", "Task dispatch state is invalid")),
+                };
+                Ok((attempt, run_id, state))
+            })
+            .transpose()
+        })
+        .await
+        .map_err(|_| storage("task_storage", "Task storage worker failed"))?
+    }
 
     /// Record one remote dispatch-preparation failure (the owning side could
     /// not scan or package the workspace). After

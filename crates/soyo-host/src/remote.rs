@@ -541,6 +541,20 @@ impl HostService {
         let run_id = task
             .last_run_id
             .ok_or_else(|| failure("invalid_task_state", "task has no dispatched Run to start"))?;
+        // Cross-check the worker-reported attempt against the recorded
+        // dispatch: a stale or confused worker must not mark a different
+        // attempt running (SR-08).
+        let recorded = store
+            .current_dispatch(key)
+            .await
+            .map_err(|error| DesktopError::from_boundary(&error, &secrets))?
+            .ok_or_else(|| failure("invalid_task_state", "task has no dispatch intent"))?;
+        if (recorded.0, recorded.1) != (attempt, run_id) {
+            return Err(failure(
+                "task_dispatch_conflict",
+                "remote worker reported a stale or unknown attempt",
+            ));
+        }
         let lease = store
             .lease(key)
             .await
@@ -560,10 +574,14 @@ impl HostService {
         // leaves the intent recoverable; it is released by
         // `remote_task_finish` or by lease-expiry recovery.
         self.register_remote_attempt(worker_id, key, attempt)?;
-        store
-            .mark_running(&dispatch, &lease, now_ms())
-            .await
-            .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
+        if recorded.2 != soyo_core::task_queue::DispatchState::Running {
+            // A retry of an already-confirmed start is idempotent: the worker
+            // may have crashed after the commit but before the answer.
+            store
+                .mark_running(&dispatch, &lease, now_ms())
+                .await
+                .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
+        }
         self.record_progress(worker_id, key, attempt, "running", None)?;
         Ok(())
     }
@@ -672,6 +690,20 @@ impl HostService {
         let key = parse_task_id(task_id)?;
         let (_, store) = Self::open_remote(self).await?;
         let secrets = self.current_secrets();
+        // Cross-check the worker-reported attempt before renewing: heartbeats
+        // for a superseded attempt must fail rather than extend the lease of
+        // a dispatch the worker no longer owns (SR-08).
+        let recorded = store
+            .current_dispatch(key)
+            .await
+            .map_err(|error| DesktopError::from_boundary(&error, &secrets))?
+            .ok_or_else(|| failure("invalid_task_state", "task has no dispatch intent"))?;
+        if recorded.0 != attempt {
+            return Err(failure(
+                "task_dispatch_conflict",
+                "remote worker heartbeat reported a stale or unknown attempt",
+            ));
+        }
         let mut lease = store
             .lease(key)
             .await
@@ -690,7 +722,6 @@ impl HostService {
             .await
             .map_err(|error| DesktopError::from_boundary(&error, &secrets))?;
         self.touch_worker(worker_id)?;
-        let _ = attempt;
         Ok(RemoteHeartbeat {
             renewed: true,
             cancel: matches!(task.status, TaskStatus::Paused | TaskStatus::Cancelled),
