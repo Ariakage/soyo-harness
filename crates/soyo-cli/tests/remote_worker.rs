@@ -67,8 +67,11 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn profile(url: &str) -> String {
+    // `auto` is the only permission mode a remote worker will execute
+    // (SR-06); in-workspace writes pass the rule layer deterministically, so
+    // the synthetic model sees the same request sequence as before.
     format!(
-        "[defaults]\nprofile = \"test\"\nmode = \"code\"\npermissions = \"bypass\"\n\
+        "[defaults]\nprofile = \"test\"\nmode = \"code\"\npermissions = \"auto\"\n\
          [profiles.test]\nprotocol = \"openai-chat-completions\"\nbase_url = \"{url}\"\n\
          model = \"fixture\"\nauth = \"none\"\ncontext_window_tokens = 64000\nstream = false\n"
     )
