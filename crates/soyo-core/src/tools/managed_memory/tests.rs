@@ -454,6 +454,69 @@ fn update_merges_facts_and_idempotent_retries_after_forget_never_reapply_old_tex
 }
 
 #[test]
+fn reupdate_without_ttl_preserves_expiry_and_explicit_ttl_replaces_it() {
+    let mut fixture = Fixture::new(MemoryAuthorizationSource::IndependentModelReview);
+
+    // A permanent fact committed without any TTL and without a default configured.
+    let first = fixture.update("op_seed", "global");
+    assert!(fixture.execute(&first).unwrap().ok);
+    assert_eq!(
+        fixture.store.snapshot().unwrap().entries[0].facts[0].expires_at,
+        None
+    );
+
+    // Configure a default TTL only after the permanent fact exists. Correcting
+    // it now without expires_in_seconds must not silently time-bomb it.
+    fixture.tools = fixture.tools.with_default_fact_ttl(Some(3600));
+    let corrected = fixture.call("memory_update", json!({"operation_id":"op_correct","expected_revision":fixture.store.snapshot().unwrap().revision,"scope":"global","entry_id":fixture.store.snapshot().unwrap().entries[0].id,
+        "facts":[{"id":"fact_user","kind":"explicit_preference","text":"Prefer concise, accurate and complete explanations.","evidence":[{"kind":"user_message","ordinal":1}]}]}));
+    assert!(fixture.execute(&corrected).unwrap().ok);
+    let snapshot = fixture.store.snapshot().unwrap();
+    assert_eq!(snapshot.entries[0].facts[0].expires_at, None);
+
+    // A fact created with an explicit TTL keeps that exact expiry across a
+    // TTL-less correction rather than being re-based or defaulted.
+    fixture.session.history.push(HistoryItem::UserText(
+        "Use a dark theme independently.".into(),
+    ));
+    let timed = fixture.call("memory_update", json!({"operation_id":"op_timed","expected_revision":fixture.store.snapshot().unwrap().revision,"scope":"global","entry_id":fixture.store.snapshot().unwrap().entries[0].id,
+        "facts":[{"id":"fact_theme","kind":"explicit_preference","text":"Use a dark theme.","expires_in_seconds":7200,"evidence":[{"kind":"user_message","ordinal":2}]}]}));
+    assert!(fixture.execute(&timed).unwrap().ok);
+    let expiry = fixture.store.snapshot().unwrap().entries[0].facts
+        .iter()
+        .find(|fact| fact.id == "fact_theme")
+        .unwrap()
+        .expires_at
+        .clone();
+    assert!(expiry.is_some());
+
+    let retouch = fixture.call("memory_update", json!({"operation_id":"op_retouch","expected_revision":fixture.store.snapshot().unwrap().revision,"scope":"global","entry_id":fixture.store.snapshot().unwrap().entries[0].id,
+        "facts":[{"id":"fact_theme","kind":"explicit_preference","text":"Use a dark theme everywhere.","evidence":[{"kind":"user_message","ordinal":2}]}]}));
+    assert!(fixture.execute(&retouch).unwrap().ok);
+    assert_eq!(
+        fixture.store.snapshot().unwrap().entries[0].facts
+            .iter()
+            .find(|fact| fact.id == "fact_theme")
+            .unwrap()
+            .expires_at,
+        expiry
+    );
+
+    // Brand-new facts still receive the configured default TTL.
+    let fresh = fixture.call("memory_update", json!({"operation_id":"op_fresh","expected_revision":fixture.store.snapshot().unwrap().revision,"scope":"global","entry_id":fixture.store.snapshot().unwrap().entries[0].id,
+        "facts":[{"id":"fact_fresh","kind":"explicit_preference","text":"Prefer dark documentation.","evidence":[{"kind":"user_message","ordinal":2}]}]}));
+    assert!(fixture.execute(&fresh).unwrap().ok);
+    assert!(
+        fixture.store.snapshot().unwrap().entries[0].facts
+            .iter()
+            .find(|fact| fact.id == "fact_fresh")
+            .unwrap()
+            .expires_at
+            .is_some()
+    );
+}
+
+#[test]
 fn review_redacts_full_evidence_and_detects_late_credentials_before_a_truncated_excerpt_is_reused()
 {
     let mut fixture = Fixture::new(MemoryAuthorizationSource::IndependentModelReview);

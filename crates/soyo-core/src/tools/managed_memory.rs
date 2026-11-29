@@ -637,6 +637,28 @@ impl ManagedMemoryTools {
                     )
                 )
             });
+            // TTL resolution order: an explicit `expires_in_seconds` sets a
+            // fresh expiry; on update of an existing fact `None` preserves the
+            // fact's current expiry untouched (re-updating a permanent fact
+            // keeps it permanent, per the tool contract); only a brand-new
+            // fact falls back to the configured default TTL. The existing
+            // fact's expiry is `Some(None)` when it is permanent — distinct
+            // from `None` (no such fact yet), which is what allows the
+            // default to apply.
+            let prior_expiry = entry
+                .facts
+                .iter()
+                .find(|existing| existing.id == id)
+                .map(|existing| existing.expires_at.clone());
+            let expires_at = match fact.expires_in_seconds {
+                Some(seconds) => Some(format!("unix:{}", now.saturating_add(seconds))),
+                None => match prior_expiry {
+                    Some(existing) => existing,
+                    None => self
+                        .default_fact_ttl_seconds
+                        .map(|seconds| format!("unix:{}", now.saturating_add(seconds))),
+                },
+            };
             let replacement = MemoryFact {
                 id: id.clone(),
                 kind: fact.kind,
@@ -644,10 +666,7 @@ impl ManagedMemoryTools {
                 sources: references,
                 aliases: fact.aliases.clone(),
                 derived_from: fact.derived_from.clone(),
-                expires_at: fact
-                    .expires_in_seconds
-                    .or(self.default_fact_ttl_seconds)
-                    .map(|seconds| format!("unix:{}", now.saturating_add(seconds))),
+                expires_at,
             };
             if let Some(existing) = entry.facts.iter_mut().find(|fact| fact.id == id) {
                 *existing = replacement;

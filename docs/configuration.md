@@ -579,7 +579,7 @@ read = true
 inject = true
 write = true
 # root = "/absolute/private/soyo-memory-root"
-# default_fact_ttl_seconds = 7776000   # 90 天；memory_update 未显式给 expires_in_seconds 时的默认 TTL
+# default_fact_ttl_seconds = 7776000   # 90 天；仅作用于新建事实——更正已有事实且未显式给 expires_in_seconds 时保留原到期时间（永久事实保持永久）
 ```
 
 默认根为启动环境 `HOME` 下的 `.soyo`，索引为 `MEMORY.md`，主题目录为 `memory/`。显式root要求绝对路径。运行配置仍从本次显式选择的配置文件加载，指令／Skill发现保持独立规则。
@@ -590,7 +590,7 @@ write与内容读取独立，read关闭时显式CLI仍可按给定版本执行�
 
 PLAN只读，Manual Approval对每次模型记忆工具调用确认，auto变更采用规则与独立模型核查。显式deny和宿主受保护路径继续生效。`soyo memory`提供离线管理，TUI `/memory`提供有界浏览、差异、确认、导出、恢复和空闲时的进程级开关。[实际工具、默认限额与保留范围](memory.md)
 
-事实级 TTL：`memory_update` 的 `add`／`update` 接受 `expires_in_seconds`（1 秒至 5 年），宿主在写入时按当前时刻展开为 `expires_at`（`unix:<secs>`）落盘；`default_fact_ttl_seconds` 在未显式给出时套用同一范围。到期事实在 `active_document` 统一过滤——快照、检索、读取与投影一致消失，级联删除与资源清理照常生效，`expires_at` 不进入 `fact_fingerprint`、不搅动 `snapshot.revision`。
+事实级 TTL：`memory_update` 的 `add`／`update` 接受 `expires_in_seconds`（1 秒至 5 年），宿主在写入时按当前时刻展开为 `expires_at`（`unix:<secs>`）落盘；`default_fact_ttl_seconds` 只对新 id 的事实在未显式给出时套用同一范围——更正已有事实且未给出 `expires_in_seconds` 时原到期时间原样保留（永久事实不会因为更正而获得时限），显式给出则以新值重设。到期事实在 `active_document` 统一过滤——快照、检索、读取与投影一致消失，级联删除与资源清理照常生效，`expires_at` 不进入 `fact_fingerprint`、不搅动 `snapshot.revision`。
 
 ## 持久任务队列（F-08）
 
