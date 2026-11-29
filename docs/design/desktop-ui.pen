@@ -77560,6 +77560,4404 @@
           ]
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "M03UNA",
+      "x": 10400,
+      "y": 980,
+      "name": "17 · Workspace Picker",
+      "theme": {
+        "mode": "dark"
+      },
+      "clip": true,
+      "width": 1280,
+      "height": 720,
+      "fill": "$surface-app",
+      "children": [
+        {
+          "type": "frame",
+          "id": "Rddnb",
+          "name": "Container",
+          "width": 248,
+          "height": "fill_container",
+          "fill": "$surface-sidebar",
+          "stroke": "$border-subtle",
+          "strokeWidth": {
+            "right": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "padding": 8,
+          "children": [
+            {
+              "type": "frame",
+              "id": "YX4x4",
+              "name": "Container",
+              "width": 215,
+              "height": 208,
+              "layout": "vertical",
+              "gap": 1,
+              "padding": [
+                6,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "wj6zu",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "fill": "$surface-raised",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "USFJx",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "O188LH",
+                          "x": 3.125,
+                          "y": 3.125,
+                          "name": "Vector",
+                          "geometry": "M4.375 0l0 8.75m-4.375-4.375l8.75 0",
+                          "viewBox": [
+                            0,
+                            0,
+                            8.75,
+                            8.75
+                          ],
+                          "width": 8.75,
+                          "height": 8.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lx2uX",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "WGYAh",
+                          "name": "New",
+                          "fill": "$text-primary",
+                          "content": "New session",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "XDfNt",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Lg7I9",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "CQgAd",
+                          "x": 2.5,
+                          "y": 2.5,
+                          "name": "Vector",
+                          "geometry": "M8.75 4.375c0 2.41625-1.95875 4.375-4.375 4.375-2.41625 0-4.375-1.95875-4.375-4.375 0-2.41625 1.95875-4.375 4.375-4.375 2.41625 0 4.375 1.95875 4.375 4.375z",
+                          "viewBox": [
+                            0,
+                            0,
+                            8.75,
+                            8.75
+                          ],
+                          "width": 8.75,
+                          "height": 8.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "s3BuMm",
+                          "x": 10.4375,
+                          "y": 10.4375,
+                          "name": "Vector",
+                          "geometry": "M2.6875 2.6875l-2.6875-2.6875",
+                          "viewBox": [
+                            0,
+                            0,
+                            2.6875,
+                            2.6875
+                          ],
+                          "width": 2.6875,
+                          "height": 2.6875,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ighBy",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "A5T2dl",
+                          "name": "Search",
+                          "fill": "$text-secondary",
+                          "content": "Search",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "MPOnp",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "odqwc",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "KOofM",
+                          "x": 1.875,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M11.25 7.5c0 0.33152-0.1317 0.64946-0.36612 0.88388-0.23442 0.23442-0.55236 0.36612-0.88388 0.36612l-7.5 0-2.5 2.5 0-10c0-0.33152 0.1317-0.64946 0.36612-0.88388 0.23442-0.23442 0.55236-0.36612 0.88388-0.36612l8.75 0c0.33152 0 0.64946 0.1317 0.88388 0.36612 0.23442 0.23442 0.36612 0.55236 0.36612 0.88388l0 6.25z",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.25,
+                            11.25
+                          ],
+                          "width": 11.25,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "MsjAM",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "N389E",
+                          "name": "Sessions",
+                          "fill": "$text-secondary",
+                          "content": "Sessions",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "H82hu",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "bzqem",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "aRDwi",
+                          "x": 2.5,
+                          "y": 1.25,
+                          "name": "Vector",
+                          "geometry": "M10 1.875c0 1.03553-2.23858 1.875-5 1.875-2.76142 0-5-0.83947-5-1.875 0-1.03553 2.23858-1.875 5-1.875 2.76142 0 5 0.83947 5 1.875z",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            3.75
+                          ],
+                          "width": 10,
+                          "height": 3.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "VN7VV",
+                          "x": 2.5,
+                          "y": 3.125,
+                          "name": "Vector",
+                          "geometry": "M0 0l0 8.75c0 1.0625 2.25 1.875 5 1.875 2.75 0 5-0.8125 5-1.875l0-8.75",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            10.625
+                          ],
+                          "width": 10,
+                          "height": 10.625,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "WBKPP",
+                          "x": 2.5,
+                          "y": 7.5,
+                          "name": "Vector",
+                          "geometry": "M0 0c0 1.0625 2.25 1.875 5 1.875 2.75 0 5-0.8125 5-1.875",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            1.875
+                          ],
+                          "width": 10,
+                          "height": 1.875,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "X8SfB8",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "POwvT",
+                          "name": "Memory",
+                          "fill": "$text-secondary",
+                          "content": "Memory",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "FAOIL",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "SSvR6",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "lDJsI",
+                          "x": 1.2404,
+                          "y": 1.25,
+                          "name": "Vector",
+                          "geometry": "M11.88465 0l-1.25 1.25m0 0l-4.75 4.75m4.75-4.75l1.875 1.875m-6.625 2.875c0.3201 0.3201 0.57401 0.70011 0.74724 1.11833 0.17324 0.41823 0.2624 0.86648 0.2624 1.31917 0 0.45269-0.08916 0.90094-0.2624 1.31917-0.17324 0.41823-0.42715 0.79824-0.74724 1.11833-0.3201 0.3201-0.70011 0.57401-1.11834 0.74725-0.41823 0.17324-0.86648 0.2624-1.31916 0.2624-0.45269 0-0.90094-0.08916-1.31917-0.2624-0.41823-0.17324-0.79824-0.42715-1.11833-0.74725-0.64647-0.64647-1.00965-1.52326-1.00965-2.4375 0-0.91424 0.36318-1.79103 1.00965-2.4375 0.64647-0.64647 1.52326-1.00965 2.4375-1.00965 0.91424 0 1.79103 0.36318 2.4375 1.00965z",
+                          "viewBox": [
+                            0,
+                            0,
+                            12.5096,
+                            11.8846
+                          ],
+                          "width": 12.5096,
+                          "height": 11.8846,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "X2zSB",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CTnT0",
+                          "name": "MCP & Creds",
+                          "fill": "$text-secondary",
+                          "content": "MCP & credentials",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "FNTlw",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "MXesg",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "rWOUr",
+                          "x": 1.875,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M11.25 7.5l0 2.5c0 0.33152-0.1317 0.64946-0.36612 0.88388-0.23442 0.23442-0.55236 0.36612-0.88388 0.36612l-8.75 0c-0.33152 0-0.64946-0.1317-0.88388-0.36612-0.23442-0.23442-0.36612-0.55236-0.36612-0.88388l0-2.5m2.5-3.125l3.125 3.125m0 0l3.125-3.125m-3.125 3.125l0-7.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.25,
+                            11.25
+                          ],
+                          "width": 11.25,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "NH9bR",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "ukp6I",
+                          "name": "Export",
+                          "fill": "$text-secondary",
+                          "content": "Export",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "rnBCt",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "z16lpz",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "Qtvdu",
+                          "x": 0.625,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M1.875 11.25l0-4.375m0-2.5l0-4.375m5 11.25l0-5.625m0-2.5l0-3.125m5 11.25l0-3.125m0-2.5l0-5.625m-11.875 6.875l3.75 0m1.25-3.75l3.75 0m1.25 5l3.75 0",
+                          "viewBox": [
+                            0,
+                            0,
+                            13.75,
+                            11.25
+                          ],
+                          "width": 13.75,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "YHaX8",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "m0dUt",
+                          "name": "Customize",
+                          "fill": "$text-secondary",
+                          "content": "Customize",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "QToUI",
+              "name": "Container",
+              "width": 215,
+              "height": 33,
+              "padding": [
+                16,
+                10,
+                4,
+                10
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "zncxe",
+                  "name": "Recents",
+                  "fill": "$text-tertiary",
+                  "content": "Recents",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 11,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "Znaoi",
+                  "name": "Text",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "N1Is5f",
+                      "name": "⌄",
+                      "fill": "$text-tertiary",
+                      "content": "⌄",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "kne6y",
+              "name": "Container",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 1,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "I9BYc",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 40,
+                  "fill": "$surface-raised",
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "wWgoL",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "UwFw3",
+                          "name": "Implement desktop UI preview with Vite HMR",
+                          "fill": "$text-primary",
+                          "content": "Implement desktop UI preview...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "EXMXv",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "lGIlA",
+                          "name": "code · 3 min",
+                          "fill": "$text-tertiary",
+                          "content": "code · 3 min",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "W6nON",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 40,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "WWbbF",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "J8KbdC",
+                          "name": "Markdown, Math & Mermaid Budget Showcase",
+                          "fill": "$text-secondary",
+                          "content": "Markdown, Math & Mermaid...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "j5dxi6",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "FLE30",
+                          "name": "plan · 1 h",
+                          "fill": "$text-tertiary",
+                          "content": "plan · 1 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "EAxcu",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "j2zgJr",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "sLHlb",
+                          "name": "规划基于 Tauri 2 的独立 Desktop 安装方案",
+                          "fill": "$text-secondary",
+                          "content": "规划基于 Tauri 2 的独立 Deskto...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "czb31",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "VLj1M",
+                          "name": "plan · 2 h",
+                          "fill": "$text-tertiary",
+                          "content": "plan · 2 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "B3VOn",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "rGjER",
+                      "name": "导出会话到 HANDOFF 文档",
+                      "fill": "$text-secondary",
+                      "content": "导出会话到 HANDOFF 文档",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "T4P67j",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "y0pDvx",
+                          "name": "work · 5 h",
+                          "fill": "$text-tertiary",
+                          "content": "work · 5 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "xRToN",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Wanc4",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "BaXHR",
+                          "name": "审查 capability-roadmap 未完成项",
+                          "fill": "$text-secondary",
+                          "content": "审查 capability-roadmap 未完...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ZaSFn",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "btFhq",
+                          "name": "plan · yesterday",
+                          "fill": "$text-tertiary",
+                          "content": "plan · yesterday",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "SXMu1",
+              "name": "Link",
+              "width": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                6,
+                10
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Y2B9d",
+                  "name": "View all",
+                  "fill": "$text-tertiary",
+                  "content": "View all",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "KY9Pa",
+              "name": "Container:align",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "justifyContent": "end",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "VWE8H",
+                  "name": "Container",
+                  "width": "fill_container",
+                  "height": 36,
+                  "cornerRadius": "$radius-md",
+                  "gap": 8,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "A8tDyA",
+                      "name": "Image",
+                      "clip": true,
+                      "width": 20,
+                      "height": 20,
+                      "fill": {
+                        "type": "image",
+                        "enabled": true,
+                        "url": "assets/09f952ddbc0c.png",
+                        "mode": "cover"
+                      },
+                      "cornerRadius": 10,
+                      "layout": "none"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "uLRdm",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "VAEiS",
+                          "name": "ariakage · anthropic-official",
+                          "fill": "$text-secondary",
+                          "content": "ariakage · anthropic-official",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "LMx4U",
+          "name": "Container",
+          "clip": true,
+          "width": "fill_container",
+          "height": 720,
+          "fill": "$surface-app",
+          "layout": "vertical",
+          "padding": [
+            0,
+            0,
+            60,
+            0
+          ],
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "oRgaq",
+              "name": "Container",
+              "gap": 12,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "C9UCV",
+                  "name": "Image",
+                  "clip": true,
+                  "width": 30,
+                  "height": 30,
+                  "fill": {
+                    "type": "image",
+                    "enabled": true,
+                    "url": "assets/09f952ddbc0c.png",
+                    "mode": "cover"
+                  },
+                  "cornerRadius": 15,
+                  "layout": "none"
+                },
+                {
+                  "type": "text",
+                  "id": "n2mY3A",
+                  "name": "Good morning, ariakage.",
+                  "fill": "$text-primary",
+                  "content": "Good morning, ariakage.",
+                  "fontFamily": "$font-display",
+                  "fontSize": 28,
+                  "fontWeight": "normal",
+                  "letterSpacing": 0.2
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "QDd0Z",
+              "name": "Container:margin",
+              "layout": "vertical",
+              "padding": [
+                34,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "u23zA0",
+                  "name": "Container",
+                  "width": 620,
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    16,
+                    16,
+                    0,
+                    0
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "top": 1,
+                    "right": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "effect": {
+                    "type": "shadow",
+                    "shadowType": "outer",
+                    "color": "$shadow-color",
+                    "offset": {
+                      "x": 0,
+                      "y": 8
+                    },
+                    "blur": 30
+                  },
+                  "layout": "vertical",
+                  "padding": [
+                    12,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "U6FG6",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "RcsRg",
+                          "name": "How can I help you today?",
+                          "fill": "$text-tertiary",
+                          "content": "How can I help you today?",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ESnI3",
+                      "name": "Container",
+                      "width": 590,
+                      "height": 38,
+                      "padding": [
+                        10,
+                        0,
+                        0,
+                        0
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "mNRmq",
+                          "name": "Text",
+                          "cornerRadius": "$radius-md",
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            8
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "bI37G",
+                              "name": "Icon",
+                              "clip": true,
+                              "width": 15,
+                              "height": 15,
+                              "layout": "none",
+                              "children": [
+                                {
+                                  "type": "path",
+                                  "id": "d0ZCcW",
+                                  "x": 3.125,
+                                  "y": 3.125,
+                                  "name": "Vector",
+                                  "geometry": "M4.375 0l0 8.75m-4.375-4.375l8.75 0",
+                                  "viewBox": [
+                                    0,
+                                    0,
+                                    8.75,
+                                    8.75
+                                  ],
+                                  "width": 8.75,
+                                  "height": 8.75,
+                                  "stroke": "$text-tertiary",
+                                  "strokeWidth": 1.25
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "ifjSG",
+                          "name": "Container",
+                          "gap": 2,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "X1VSC3",
+                              "name": "Text",
+                              "cornerRadius": "$radius-md",
+                              "gap": 6,
+                              "padding": [
+                                4,
+                                8
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "nkxUS",
+                                  "name": "claude-sonnet-4-5",
+                                  "fill": "$text-secondary",
+                                  "content": "claude-sonnet-4-5",
+                                  "fontFamily": "$font-sans",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "ZXAZp",
+                                  "name": "Text",
+                                  "layout": "vertical",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "vpkZL",
+                                      "name": "High",
+                                      "fill": "$text-tertiary",
+                                      "content": "High",
+                                      "fontFamily": "$font-sans",
+                                      "fontSize": 12,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Gy2NV",
+                              "name": "Text",
+                              "width": 18,
+                              "height": 16,
+                              "padding": [
+                                0,
+                                1
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "qgyBO",
+                                  "name": "Icon",
+                                  "clip": true,
+                                  "width": 16,
+                                  "height": 16,
+                                  "layout": "none",
+                                  "children": [
+                                    {
+                                      "type": "path",
+                                      "id": "UPXSQ",
+                                      "x": 2,
+                                      "y": 2,
+                                      "name": "Vector",
+                                      "geometry": "M12 6c0 3.31371-2.68629 6-6 6-3.31371 0-6-2.68629-6-6 0-3.31371 2.68629-6 6-6 3.31371 0 6 2.68629 6 6z",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        12,
+                                        12
+                                      ],
+                                      "width": 12,
+                                      "height": 12,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 2.2
+                                    },
+                                    {
+                                      "type": "path",
+                                      "id": "on1Vo",
+                                      "x": 2,
+                                      "y": 2,
+                                      "name": "Vector",
+                                      "geometry": "M6 0a6 6 0 0 1 4.0898 1.6099",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        12,
+                                        12
+                                      ],
+                                      "width": 12,
+                                      "height": 12,
+                                      "stroke": "$accent",
+                                      "strokeWidth": 2.2,
+                                      "strokeLinecap": "round"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "NAarb",
+                              "name": "Text",
+                              "width": 28,
+                              "height": 28,
+                              "fill": "$surface-hover",
+                              "cornerRadius": "$radius-xl",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "RvkJP",
+                                  "name": "Icon",
+                                  "clip": true,
+                                  "width": 14,
+                                  "height": 14,
+                                  "layout": "none",
+                                  "children": [
+                                    {
+                                      "type": "path",
+                                      "id": "d0KYX",
+                                      "x": 2.9167,
+                                      "y": 2.9167,
+                                      "name": "Vector",
+                                      "geometry": "M4.08333 8.16667l0-8.16667m0 0l-4.08333 4.08333m4.08333-4.08333l4.08334 4.08333",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        8.1667,
+                                        8.1667
+                                      ],
+                                      "width": 8.1667,
+                                      "height": 8.1667,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1.4
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "OAoCz",
+                  "name": "Workspace Pill",
+                  "width": 592,
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    0,
+                    0,
+                    16,
+                    16
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "right": 1,
+                    "bottom": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    7,
+                    14
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "V5Y2S",
+                      "name": "Workspace Name",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "HuYH9",
+                          "name": "Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "Material Symbols Rounded",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "FHrcf",
+                          "name": "soyo-harness",
+                          "fill": "$text-secondary",
+                          "content": "soyo-harness",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 12,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "zgiQY",
+                      "name": "Workspace Path",
+                      "fill": "$text-tertiary",
+                      "content": "~/workflow/saya-harness",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "aKBBb",
+              "name": "Container:margin",
+              "layout": "vertical",
+              "padding": [
+                10,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Dj7F9",
+                  "name": "Container",
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    0,
+                    0,
+                    12,
+                    12
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "right": 1,
+                    "bottom": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "UovNS",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 14,
+                      "height": 14,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "t4UMp",
+                          "x": 1.1667,
+                          "y": 1.75,
+                          "name": "Vector",
+                          "geometry": "M10.5 9.91667c0.30942 0 0.60617-0.12292 0.82496-0.34171 0.21879-0.21879 0.34171-0.51554 0.34171-0.82496l0-5.83333c0-0.30942-0.12292-0.60617-0.34171-0.82496-0.21879-0.21879-0.51554-0.34171-0.82496-0.34171l-4.60833 0c-0.19512 0.00191-0.3876-0.04514-0.55983-0.13686-0.17223-0.09172-0.3187-0.22517-0.42601-0.38814l-0.4725-0.7c-0.10623-0.16131-0.25085-0.29372-0.42087-0.38535-0.17003-0.09163-0.36014-0.13962-0.55329-0.13965l-2.2925 0c-0.30942 0-0.60617 0.12292-0.82496 0.34171-0.21879 0.21879-0.34171 0.51554-0.34171 0.82496l0 7.58333c0 0.30942 0.12292 0.60617 0.34171 0.82496 0.21879 0.21879 0.51554 0.34171 0.82496 0.34171l9.33333 0z",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.6667,
+                            9.9167
+                          ],
+                          "width": 11.6667,
+                          "height": 9.9167,
+                          "stroke": "$text-secondary",
+                          "strokeWidth": 1.1667
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "a2jKgJ",
+                      "name": "Project or folder",
+                      "fill": "$text-secondary",
+                      "content": "Project or folder",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "pyFFz",
+              "name": "Container",
+              "width": 620,
+              "height": 194,
+              "layout": "vertical",
+              "gap": 2,
+              "padding": [
+                34,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "OcRm4",
+                  "name": "Container",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "padding": [
+                    4,
+                    12
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "dCzQH",
+                      "name": "Ideas for you",
+                      "fill": "$text-tertiary",
+                      "content": "Ideas for you",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "MDHdu",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "h0B24",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "AQUCD",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "ICyQX",
+                              "x": 1.875,
+                              "y": 1.875,
+                              "name": "Vector",
+                              "geometry": "M11.25 5.625c0 3.1066-2.5184 5.625-5.625 5.625-3.1066 0-5.625-2.5184-5.625-5.625 0-3.1066 2.5184-5.625 5.625-5.625 3.1066 0 5.625 2.5184 5.625 5.625z",
+                              "viewBox": [
+                                0,
+                                0,
+                                11.25,
+                                11.25
+                              ],
+                              "width": 11.25,
+                              "height": 11.25,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            },
+                            {
+                              "type": "path",
+                              "id": "qiWyk",
+                              "x": 7.5,
+                              "y": 4.375,
+                              "name": "Vector",
+                              "geometry": "M0 0l0 3.125 1.875 1.875",
+                              "viewBox": [
+                                0,
+                                0,
+                                1.875,
+                                5
+                              ],
+                              "width": 1.875,
+                              "height": 5,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "G2xHdd",
+                      "name": "Summarize today's sessions into a handoff note",
+                      "fill": "$text-secondary",
+                      "content": "Summarize today's sessions into a handoff note",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nSXek",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "MJ69q",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "uiOqG",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "KSCm0",
+                              "x": 1.875,
+                              "y": 1.2513,
+                              "name": "Vector",
+                              "geometry": "M11.25 3.74872c-0.00022-0.2192-0.05809-0.43449-0.16779-0.62428-0.1097-0.18978-0.26738-0.34737-0.45721-0.45697l-4.375-2.5c-0.19002-0.10971-0.40558-0.16747-0.625-0.16747-0.21942 0-0.43498 0.05776-0.625 0.16747l-4.375 2.5c-0.18984 0.1096-0.34751 0.2672-0.45721 0.45697-0.1097 0.18978-0.16756 0.40507-0.16779 0.62428l0 5c0.00022 0.2192 0.05809 0.43449 0.16779 0.62427 0.1097 0.18978 0.26738 0.34738 0.45721 0.45698l4.375 2.5c0.19002 0.10971 0.40558 0.16747 0.625 0.16747 0.21942 0 0.43498-0.05776 0.625-0.16747l4.375-2.5c0.18984-0.1096 0.34751-0.2672 0.45721-0.45698 0.1097-0.18978 0.16756-0.40507 0.16779-0.62427l0-5z",
+                              "viewBox": [
+                                0,
+                                0,
+                                11.25,
+                                12.4974
+                              ],
+                              "width": 11.25,
+                              "height": 12.4974,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "KqETI",
+                      "name": "Audit MCP servers and credential scopes",
+                      "fill": "$text-secondary",
+                      "content": "Audit MCP servers and credential scopes",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "kCsfo",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "FFDtf",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "LPxyG",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "cRgRX",
+                              "x": 0.625,
+                              "y": 1.875,
+                              "name": "Vector",
+                              "geometry": "M1.875 11.25l0-4.375m0-2.5l0-4.375m5 11.25l0-5.625m0-2.5l0-3.125m5 11.25l0-3.125m0-2.5l0-5.625m-11.875 6.875l3.75 0m1.25-3.75l3.75 0m1.25 5l3.75 0",
+                              "viewBox": [
+                                0,
+                                0,
+                                13.75,
+                                11.25
+                              ],
+                              "width": 13.75,
+                              "height": 11.25,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "e7kGx",
+                      "name": "Customize Saya for this workspace",
+                      "fill": "$text-secondary",
+                      "content": "Customize Saya for this workspace",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "n1h99A",
+          "layoutPosition": "absolute",
+          "x": 0,
+          "y": 0,
+          "name": "Scrim",
+          "width": 1280,
+          "height": 720,
+          "fill": "$scrim",
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "zrmQ1",
+              "name": "Workspace Picker Dialog",
+              "clip": true,
+              "width": 480,
+              "fill": "$surface-overlay",
+              "cornerRadius": "$radius-xl",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "effect": {
+                "type": "shadow",
+                "shadowType": "outer",
+                "color": "$shadow-color",
+                "offset": {
+                  "x": 0,
+                  "y": 8
+                },
+                "blur": 30
+              },
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "UVcnI",
+                  "name": "Header",
+                  "width": "fill_container",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "RE3h2",
+                      "name": "Title Group",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "u2XSh2",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "folder-open",
+                          "library": "lucide",
+                          "fill": "$accent-text"
+                        },
+                        {
+                          "type": "text",
+                          "id": "gPUnP",
+                          "name": "Title",
+                          "fill": "$text-primary",
+                          "content": "Workspaces",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 14,
+                          "fontWeight": "semibold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "qfvLu",
+                      "name": "Close",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "x",
+                      "library": "lucide",
+                      "fill": "$text-tertiary"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "FUP2A",
+                  "name": "Body",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 2,
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Ylmzq",
+                      "name": "Section Label",
+                      "width": "fill_container",
+                      "padding": [
+                        4,
+                        8
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "gMrkS",
+                          "name": "Current Label",
+                          "fill": "$text-tertiary",
+                          "content": "CURRENT WORKSPACE",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "vG1EM",
+                      "name": "Current Row",
+                      "width": "fill_container",
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "gap": 12,
+                      "padding": [
+                        8,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "Iwt8r",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "b3a9d",
+                          "name": "Current Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "P12GW",
+                              "name": "Current Name",
+                              "fill": "$text-primary",
+                              "content": "saya-harness",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "klLjm",
+                              "name": "Current Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/saya-harness",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "sgOa2",
+                          "name": "Check Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "check",
+                          "library": "lucide",
+                          "fill": "$accent-text"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "oBSzV",
+                      "name": "Recents Label",
+                      "width": "fill_container",
+                      "padding": [
+                        12,
+                        8,
+                        4,
+                        8
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "wQCz0",
+                          "name": "Recents Label Text",
+                          "fill": "$text-tertiary",
+                          "content": "RECENT WORKSPACES",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DXdTK",
+                      "name": "Recent · AkaMemo",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "vKo9j",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "R9pjdP",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "sLTTN",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "AkaMemo",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "DxFnu",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/AkaMemo",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "ypeEb",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lc6fM",
+                      "name": "Recent · ai-gateway",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "j0v1j",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "bS950",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "r0Aqs",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "ai-gateway",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "DiAAv",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/ai-gateway",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "pLxJb",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "g6G4eA",
+                      "name": "Recent · soyo-site",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "Wn7Zf",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "c9MPrk",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "avylJ",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "soyo-site",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "hH8Mp",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/site",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "VorMg",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "GFpUJ",
+                  "name": "Footer",
+                  "width": "fill_container",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": {
+                    "top": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": [
+                    10,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "V6B1ti",
+                      "name": "Open Other Row",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "strokeDash": [
+                        4,
+                        3
+                      ],
+                      "gap": 10,
+                      "padding": [
+                        8,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "imbku",
+                          "name": "Open Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder-open",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "UWdtM",
+                          "name": "Open Label",
+                          "fill": "$text-secondary",
+                          "content": "Open another workspace…",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "F1cw5",
+                      "name": "Hint",
+                      "width": "fill_container",
+                      "padding": [
+                        0,
+                        4
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "C0xTbS",
+                          "name": "Hint Text",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "New sessions will use the selected workspace.",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "b0iK0f",
+      "x": 11800,
+      "y": 980,
+      "name": "17 · Workspace Picker · Light",
+      "theme": {
+        "mode": "light"
+      },
+      "clip": true,
+      "width": 1280,
+      "height": 720,
+      "fill": "$surface-app",
+      "children": [
+        {
+          "type": "frame",
+          "id": "v3ccfW",
+          "name": "Container",
+          "width": 248,
+          "height": "fill_container",
+          "fill": "$surface-sidebar",
+          "stroke": "$border-subtle",
+          "strokeWidth": {
+            "right": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "padding": 8,
+          "children": [
+            {
+              "type": "frame",
+              "id": "jbiaj",
+              "name": "Container",
+              "width": 215,
+              "height": 208,
+              "layout": "vertical",
+              "gap": 1,
+              "padding": [
+                6,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "diC86",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "fill": "$surface-raised",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "qDe03",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "EvT4x",
+                          "x": 3.125,
+                          "y": 3.125,
+                          "name": "Vector",
+                          "geometry": "M4.375 0l0 8.75m-4.375-4.375l8.75 0",
+                          "viewBox": [
+                            0,
+                            0,
+                            8.75,
+                            8.75
+                          ],
+                          "width": 8.75,
+                          "height": 8.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DLAgy",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "MobjU",
+                          "name": "New",
+                          "fill": "$text-primary",
+                          "content": "New session",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "t3wwn",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "bgXqh",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "DLwSj",
+                          "x": 2.5,
+                          "y": 2.5,
+                          "name": "Vector",
+                          "geometry": "M8.75 4.375c0 2.41625-1.95875 4.375-4.375 4.375-2.41625 0-4.375-1.95875-4.375-4.375 0-2.41625 1.95875-4.375 4.375-4.375 2.41625 0 4.375 1.95875 4.375 4.375z",
+                          "viewBox": [
+                            0,
+                            0,
+                            8.75,
+                            8.75
+                          ],
+                          "width": 8.75,
+                          "height": 8.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "XIK7g",
+                          "x": 10.4375,
+                          "y": 10.4375,
+                          "name": "Vector",
+                          "geometry": "M2.6875 2.6875l-2.6875-2.6875",
+                          "viewBox": [
+                            0,
+                            0,
+                            2.6875,
+                            2.6875
+                          ],
+                          "width": 2.6875,
+                          "height": 2.6875,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "q0xpm1",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "tqko5",
+                          "name": "Search",
+                          "fill": "$text-secondary",
+                          "content": "Search",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "np4Tc",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "QD7GS",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "V6m8fJ",
+                          "x": 1.875,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M11.25 7.5c0 0.33152-0.1317 0.64946-0.36612 0.88388-0.23442 0.23442-0.55236 0.36612-0.88388 0.36612l-7.5 0-2.5 2.5 0-10c0-0.33152 0.1317-0.64946 0.36612-0.88388 0.23442-0.23442 0.55236-0.36612 0.88388-0.36612l8.75 0c0.33152 0 0.64946 0.1317 0.88388 0.36612 0.23442 0.23442 0.36612 0.55236 0.36612 0.88388l0 6.25z",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.25,
+                            11.25
+                          ],
+                          "width": 11.25,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ebuCR",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "t8u4Zu",
+                          "name": "Sessions",
+                          "fill": "$text-secondary",
+                          "content": "Sessions",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "eqDBv",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "pVUEE",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "lLp7C",
+                          "x": 2.5,
+                          "y": 1.25,
+                          "name": "Vector",
+                          "geometry": "M10 1.875c0 1.03553-2.23858 1.875-5 1.875-2.76142 0-5-0.83947-5-1.875 0-1.03553 2.23858-1.875 5-1.875 2.76142 0 5 0.83947 5 1.875z",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            3.75
+                          ],
+                          "width": 10,
+                          "height": 3.75,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "glNen",
+                          "x": 2.5,
+                          "y": 3.125,
+                          "name": "Vector",
+                          "geometry": "M0 0l0 8.75c0 1.0625 2.25 1.875 5 1.875 2.75 0 5-0.8125 5-1.875l0-8.75",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            10.625
+                          ],
+                          "width": 10,
+                          "height": 10.625,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        },
+                        {
+                          "type": "path",
+                          "id": "eJOJp",
+                          "x": 2.5,
+                          "y": 7.5,
+                          "name": "Vector",
+                          "geometry": "M0 0c0 1.0625 2.25 1.875 5 1.875 2.75 0 5-0.8125 5-1.875",
+                          "viewBox": [
+                            0,
+                            0,
+                            10,
+                            1.875
+                          ],
+                          "width": 10,
+                          "height": 1.875,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "kyoev",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CnmLU",
+                          "name": "Memory",
+                          "fill": "$text-secondary",
+                          "content": "Memory",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "WmlDB",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "I4VcLa",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "L6JIF",
+                          "x": 1.2404,
+                          "y": 1.25,
+                          "name": "Vector",
+                          "geometry": "M11.88465 0l-1.25 1.25m0 0l-4.75 4.75m4.75-4.75l1.875 1.875m-6.625 2.875c0.3201 0.3201 0.57401 0.70011 0.74724 1.11833 0.17324 0.41823 0.2624 0.86648 0.2624 1.31917 0 0.45269-0.08916 0.90094-0.2624 1.31917-0.17324 0.41823-0.42715 0.79824-0.74724 1.11833-0.3201 0.3201-0.70011 0.57401-1.11834 0.74725-0.41823 0.17324-0.86648 0.2624-1.31916 0.2624-0.45269 0-0.90094-0.08916-1.31917-0.2624-0.41823-0.17324-0.79824-0.42715-1.11833-0.74725-0.64647-0.64647-1.00965-1.52326-1.00965-2.4375 0-0.91424 0.36318-1.79103 1.00965-2.4375 0.64647-0.64647 1.52326-1.00965 2.4375-1.00965 0.91424 0 1.79103 0.36318 2.4375 1.00965z",
+                          "viewBox": [
+                            0,
+                            0,
+                            12.5096,
+                            11.8846
+                          ],
+                          "width": 12.5096,
+                          "height": 11.8846,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "gcVkJ",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "vmYEv",
+                          "name": "MCP & Creds",
+                          "fill": "$text-secondary",
+                          "content": "MCP & credentials",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "cOgDM",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "PitlE",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "Ynzve",
+                          "x": 1.875,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M11.25 7.5l0 2.5c0 0.33152-0.1317 0.64946-0.36612 0.88388-0.23442 0.23442-0.55236 0.36612-0.88388 0.36612l-8.75 0c-0.33152 0-0.64946-0.1317-0.88388-0.36612-0.23442-0.23442-0.36612-0.55236-0.36612-0.88388l0-2.5m2.5-3.125l3.125 3.125m0 0l3.125-3.125m-3.125 3.125l0-7.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.25,
+                            11.25
+                          ],
+                          "width": 11.25,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zOqvL",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "o6ImN",
+                          "name": "Export",
+                          "fill": "$text-secondary",
+                          "content": "Export",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Ao8GR",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 9,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "XYF4M",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 15,
+                      "height": 15,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "d7Nrmx",
+                          "x": 0.625,
+                          "y": 1.875,
+                          "name": "Vector",
+                          "geometry": "M1.875 11.25l0-4.375m0-2.5l0-4.375m5 11.25l0-5.625m0-2.5l0-3.125m5 11.25l0-3.125m0-2.5l0-5.625m-11.875 6.875l3.75 0m1.25-3.75l3.75 0m1.25 5l3.75 0",
+                          "viewBox": [
+                            0,
+                            0,
+                            13.75,
+                            11.25
+                          ],
+                          "width": 13.75,
+                          "height": 11.25,
+                          "stroke": "$text-tertiary",
+                          "strokeWidth": 1.25
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "x2LSKv",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CHizV",
+                          "name": "Customize",
+                          "fill": "$text-secondary",
+                          "content": "Customize",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ZMwCE",
+              "name": "Container",
+              "width": 215,
+              "height": 33,
+              "padding": [
+                16,
+                10,
+                4,
+                10
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "f8U3js",
+                  "name": "Recents",
+                  "fill": "$text-tertiary",
+                  "content": "Recents",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 11,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "nSpSp",
+                  "name": "Text",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "h8exY",
+                      "name": "⌄",
+                      "fill": "$text-tertiary",
+                      "content": "⌄",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Woo0V",
+              "name": "Container",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 1,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "lKE4T",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 40,
+                  "fill": "$surface-raised",
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lymtT",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "wiD46",
+                          "name": "Implement desktop UI preview with Vite HMR",
+                          "fill": "$text-primary",
+                          "content": "Implement desktop UI preview...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "NmMMq",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "IAjwC",
+                          "name": "code · 3 min",
+                          "fill": "$text-tertiary",
+                          "content": "code · 3 min",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "U3vlKi",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 40,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "I3sBPC",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "xelQk",
+                          "name": "Markdown, Math & Mermaid Budget Showcase",
+                          "fill": "$text-secondary",
+                          "content": "Markdown, Math & Mermaid...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "H8HwxN",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "bLXDo",
+                          "name": "plan · 1 h",
+                          "fill": "$text-tertiary",
+                          "content": "plan · 1 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "y7sSA",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "DN5Qa",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "XDPhT",
+                          "name": "规划基于 Tauri 2 的独立 Desktop 安装方案",
+                          "fill": "$text-secondary",
+                          "content": "规划基于 Tauri 2 的独立 Deskto...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "uK52S",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "EVAme",
+                          "name": "plan · 2 h",
+                          "fill": "$text-tertiary",
+                          "content": "plan · 2 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Tub7S",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "rkcuI",
+                      "name": "导出会话到 HANDOFF 文档",
+                      "fill": "$text-secondary",
+                      "content": "导出会话到 HANDOFF 文档",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zSEC9",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "xiA9S",
+                          "name": "work · 5 h",
+                          "fill": "$text-tertiary",
+                          "content": "work · 5 h",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "sbTPY",
+                  "name": "Link",
+                  "clip": true,
+                  "width": 215,
+                  "height": 42,
+                  "cornerRadius": "$radius-md",
+                  "layout": "vertical",
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "khQ2N",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "t0oXos",
+                          "name": "审查 capability-roadmap 未完成项",
+                          "fill": "$text-secondary",
+                          "content": "审查 capability-roadmap 未完...",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "z5ByKm",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "SkqHp",
+                          "name": "plan · yesterday",
+                          "fill": "$text-tertiary",
+                          "content": "plan · yesterday",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "FMKg5",
+              "name": "Link",
+              "width": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                6,
+                10
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "ajDtR",
+                  "name": "View all",
+                  "fill": "$text-tertiary",
+                  "content": "View all",
+                  "fontFamily": "$font-sans",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "R4onET",
+              "name": "Container:align",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "justifyContent": "end",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "GYkZG",
+                  "name": "Container",
+                  "width": "fill_container",
+                  "height": 36,
+                  "cornerRadius": "$radius-md",
+                  "gap": 8,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "hJdCz",
+                      "name": "Image",
+                      "clip": true,
+                      "width": 20,
+                      "height": 20,
+                      "fill": {
+                        "type": "image",
+                        "enabled": true,
+                        "url": "assets/09f952ddbc0c.png",
+                        "mode": "cover"
+                      },
+                      "cornerRadius": 10,
+                      "layout": "none"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Z9GcrR",
+                      "name": "Text",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mnFrz",
+                          "name": "ariakage · anthropic-official",
+                          "fill": "$text-secondary",
+                          "content": "ariakage · anthropic-official",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "wClTd",
+          "name": "Container",
+          "clip": true,
+          "width": "fill_container",
+          "height": 720,
+          "fill": "$surface-app",
+          "layout": "vertical",
+          "padding": [
+            0,
+            0,
+            60,
+            0
+          ],
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "v1HHQX",
+              "name": "Container",
+              "gap": 12,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "dnYtM",
+                  "name": "Image",
+                  "clip": true,
+                  "width": 30,
+                  "height": 30,
+                  "fill": {
+                    "type": "image",
+                    "enabled": true,
+                    "url": "assets/09f952ddbc0c.png",
+                    "mode": "cover"
+                  },
+                  "cornerRadius": 15,
+                  "layout": "none"
+                },
+                {
+                  "type": "text",
+                  "id": "YbW2l",
+                  "name": "Good morning, ariakage.",
+                  "fill": "$text-primary",
+                  "content": "Good morning, ariakage.",
+                  "fontFamily": "$font-display",
+                  "fontSize": 28,
+                  "fontWeight": "normal",
+                  "letterSpacing": 0.2
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "TJkUB",
+              "name": "Container:margin",
+              "layout": "vertical",
+              "padding": [
+                34,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "z9Yin",
+                  "name": "Container",
+                  "width": 620,
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    16,
+                    16,
+                    0,
+                    0
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "top": 1,
+                    "right": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "effect": {
+                    "type": "shadow",
+                    "shadowType": "outer",
+                    "color": "$shadow-color",
+                    "offset": {
+                      "x": 0,
+                      "y": 8
+                    },
+                    "blur": 30
+                  },
+                  "layout": "vertical",
+                  "padding": [
+                    12,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "K4ZTV3",
+                      "name": "Container",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "pSzMz",
+                          "name": "How can I help you today?",
+                          "fill": "$text-tertiary",
+                          "content": "How can I help you today?",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "tW2OQ",
+                      "name": "Container",
+                      "width": 590,
+                      "height": 38,
+                      "padding": [
+                        10,
+                        0,
+                        0,
+                        0
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "w1gYw",
+                          "name": "Text",
+                          "cornerRadius": "$radius-md",
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            8
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ZMdLz",
+                              "name": "Icon",
+                              "clip": true,
+                              "width": 15,
+                              "height": 15,
+                              "layout": "none",
+                              "children": [
+                                {
+                                  "type": "path",
+                                  "id": "sHsZi",
+                                  "x": 3.125,
+                                  "y": 3.125,
+                                  "name": "Vector",
+                                  "geometry": "M4.375 0l0 8.75m-4.375-4.375l8.75 0",
+                                  "viewBox": [
+                                    0,
+                                    0,
+                                    8.75,
+                                    8.75
+                                  ],
+                                  "width": 8.75,
+                                  "height": 8.75,
+                                  "stroke": "$text-tertiary",
+                                  "strokeWidth": 1.25
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "qClcQ",
+                          "name": "Container",
+                          "gap": 2,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "xtNXv",
+                              "name": "Text",
+                              "cornerRadius": "$radius-md",
+                              "gap": 6,
+                              "padding": [
+                                4,
+                                8
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "KWamI",
+                                  "name": "claude-sonnet-4-5",
+                                  "fill": "$text-secondary",
+                                  "content": "claude-sonnet-4-5",
+                                  "fontFamily": "$font-sans",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Fd5n6",
+                                  "name": "Text",
+                                  "layout": "vertical",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "eyqBR",
+                                      "name": "High",
+                                      "fill": "$text-tertiary",
+                                      "content": "High",
+                                      "fontFamily": "$font-sans",
+                                      "fontSize": 12,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Lmmpy",
+                              "name": "Text",
+                              "width": 18,
+                              "height": 16,
+                              "padding": [
+                                0,
+                                1
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "qTyg4",
+                                  "name": "Icon",
+                                  "clip": true,
+                                  "width": 16,
+                                  "height": 16,
+                                  "layout": "none",
+                                  "children": [
+                                    {
+                                      "type": "path",
+                                      "id": "TiDTh",
+                                      "x": 2,
+                                      "y": 2,
+                                      "name": "Vector",
+                                      "geometry": "M12 6c0 3.31371-2.68629 6-6 6-3.31371 0-6-2.68629-6-6 0-3.31371 2.68629-6 6-6 3.31371 0 6 2.68629 6 6z",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        12,
+                                        12
+                                      ],
+                                      "width": 12,
+                                      "height": 12,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 2.2
+                                    },
+                                    {
+                                      "type": "path",
+                                      "id": "l3u3Y",
+                                      "x": 2,
+                                      "y": 2,
+                                      "name": "Vector",
+                                      "geometry": "M6 0a6 6 0 0 1 4.0898 1.6099",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        12,
+                                        12
+                                      ],
+                                      "width": 12,
+                                      "height": 12,
+                                      "stroke": "$accent",
+                                      "strokeWidth": 2.2,
+                                      "strokeLinecap": "round"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "C3LtQg",
+                              "name": "Text",
+                              "width": 28,
+                              "height": 28,
+                              "fill": "$surface-hover",
+                              "cornerRadius": "$radius-xl",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "w5GGP",
+                                  "name": "Icon",
+                                  "clip": true,
+                                  "width": 14,
+                                  "height": 14,
+                                  "layout": "none",
+                                  "children": [
+                                    {
+                                      "type": "path",
+                                      "id": "erNEk",
+                                      "x": 2.9167,
+                                      "y": 2.9167,
+                                      "name": "Vector",
+                                      "geometry": "M4.08333 8.16667l0-8.16667m0 0l-4.08333 4.08333m4.08333-4.08333l4.08334 4.08333",
+                                      "viewBox": [
+                                        0,
+                                        0,
+                                        8.1667,
+                                        8.1667
+                                      ],
+                                      "width": 8.1667,
+                                      "height": 8.1667,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1.4
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "uwNU6",
+                  "name": "Workspace Pill",
+                  "width": 592,
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    0,
+                    0,
+                    16,
+                    16
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "right": 1,
+                    "bottom": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    7,
+                    14
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "I74WR",
+                      "name": "Workspace Name",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "dCRia",
+                          "name": "Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "Material Symbols Rounded",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "Xm7qL",
+                          "name": "soyo-harness",
+                          "fill": "$text-secondary",
+                          "content": "soyo-harness",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 12,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "D4ft8",
+                      "name": "Workspace Path",
+                      "fill": "$text-tertiary",
+                      "content": "~/workflow/saya-harness",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "mdI3e",
+              "name": "Container:margin",
+              "layout": "vertical",
+              "padding": [
+                10,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "ez71E",
+                  "name": "Container",
+                  "fill": "$surface-raised",
+                  "cornerRadius": [
+                    0,
+                    0,
+                    12,
+                    12
+                  ],
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "right": 1,
+                    "bottom": 1,
+                    "left": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "C8LlbL",
+                      "name": "Icon",
+                      "clip": true,
+                      "width": 14,
+                      "height": 14,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "sjaWe",
+                          "x": 1.1667,
+                          "y": 1.75,
+                          "name": "Vector",
+                          "geometry": "M10.5 9.91667c0.30942 0 0.60617-0.12292 0.82496-0.34171 0.21879-0.21879 0.34171-0.51554 0.34171-0.82496l0-5.83333c0-0.30942-0.12292-0.60617-0.34171-0.82496-0.21879-0.21879-0.51554-0.34171-0.82496-0.34171l-4.60833 0c-0.19512 0.00191-0.3876-0.04514-0.55983-0.13686-0.17223-0.09172-0.3187-0.22517-0.42601-0.38814l-0.4725-0.7c-0.10623-0.16131-0.25085-0.29372-0.42087-0.38535-0.17003-0.09163-0.36014-0.13962-0.55329-0.13965l-2.2925 0c-0.30942 0-0.60617 0.12292-0.82496 0.34171-0.21879 0.21879-0.34171 0.51554-0.34171 0.82496l0 7.58333c0 0.30942 0.12292 0.60617 0.34171 0.82496 0.21879 0.21879 0.51554 0.34171 0.82496 0.34171l9.33333 0z",
+                          "viewBox": [
+                            0,
+                            0,
+                            11.6667,
+                            9.9167
+                          ],
+                          "width": 11.6667,
+                          "height": 9.9167,
+                          "stroke": "$text-secondary",
+                          "strokeWidth": 1.1667
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "M5bGUK",
+                      "name": "Project or folder",
+                      "fill": "$text-secondary",
+                      "content": "Project or folder",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Sgttt",
+              "name": "Container",
+              "width": 620,
+              "height": 194,
+              "layout": "vertical",
+              "gap": 2,
+              "padding": [
+                34,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "RpRh2",
+                  "name": "Container",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "padding": [
+                    4,
+                    12
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "m6iHB",
+                      "name": "Ideas for you",
+                      "fill": "$text-tertiary",
+                      "content": "Ideas for you",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "LOOo0",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "SvZ4C",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "p8sfw",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "iedqG",
+                              "x": 1.875,
+                              "y": 1.875,
+                              "name": "Vector",
+                              "geometry": "M11.25 5.625c0 3.1066-2.5184 5.625-5.625 5.625-3.1066 0-5.625-2.5184-5.625-5.625 0-3.1066 2.5184-5.625 5.625-5.625 3.1066 0 5.625 2.5184 5.625 5.625z",
+                              "viewBox": [
+                                0,
+                                0,
+                                11.25,
+                                11.25
+                              ],
+                              "width": 11.25,
+                              "height": 11.25,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            },
+                            {
+                              "type": "path",
+                              "id": "NwtcD",
+                              "x": 7.5,
+                              "y": 4.375,
+                              "name": "Vector",
+                              "geometry": "M0 0l0 3.125 1.875 1.875",
+                              "viewBox": [
+                                0,
+                                0,
+                                1.875,
+                                5
+                              ],
+                              "width": 1.875,
+                              "height": 5,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "P4UaQ",
+                      "name": "Summarize today's sessions into a handoff note",
+                      "fill": "$text-secondary",
+                      "content": "Summarize today's sessions into a handoff note",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "y5EPQB",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "GQvEG",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "fVPQE",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "kNs1s",
+                              "x": 1.875,
+                              "y": 1.2513,
+                              "name": "Vector",
+                              "geometry": "M11.25 3.74872c-0.00022-0.2192-0.05809-0.43449-0.16779-0.62428-0.1097-0.18978-0.26738-0.34737-0.45721-0.45697l-4.375-2.5c-0.19002-0.10971-0.40558-0.16747-0.625-0.16747-0.21942 0-0.43498 0.05776-0.625 0.16747l-4.375 2.5c-0.18984 0.1096-0.34751 0.2672-0.45721 0.45697-0.1097 0.18978-0.16756 0.40507-0.16779 0.62428l0 5c0.00022 0.2192 0.05809 0.43449 0.16779 0.62427 0.1097 0.18978 0.26738 0.34738 0.45721 0.45698l4.375 2.5c0.19002 0.10971 0.40558 0.16747 0.625 0.16747 0.21942 0 0.43498-0.05776 0.625-0.16747l4.375-2.5c0.18984-0.1096 0.34751-0.2672 0.45721-0.45698 0.1097-0.18978 0.16756-0.40507 0.16779-0.62427l0-5z",
+                              "viewBox": [
+                                0,
+                                0,
+                                11.25,
+                                12.4974
+                              ],
+                              "width": 11.25,
+                              "height": 12.4974,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "iUITS",
+                      "name": "Audit MCP servers and credential scopes",
+                      "fill": "$text-secondary",
+                      "content": "Audit MCP servers and credential scopes",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "qCqe2",
+                  "name": "Link",
+                  "width": "fill_container",
+                  "cornerRadius": "$radius-md",
+                  "gap": 12,
+                  "padding": [
+                    9,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Oifkd",
+                      "name": "Text",
+                      "width": 26,
+                      "height": 26,
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "MbzGr",
+                          "name": "Icon",
+                          "clip": true,
+                          "width": 15,
+                          "height": 15,
+                          "layout": "none",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "Mlnbk",
+                              "x": 0.625,
+                              "y": 1.875,
+                              "name": "Vector",
+                              "geometry": "M1.875 11.25l0-4.375m0-2.5l0-4.375m5 11.25l0-5.625m0-2.5l0-3.125m5 11.25l0-3.125m0-2.5l0-5.625m-11.875 6.875l3.75 0m1.25-3.75l3.75 0m1.25 5l3.75 0",
+                              "viewBox": [
+                                0,
+                                0,
+                                13.75,
+                                11.25
+                              ],
+                              "width": 13.75,
+                              "height": 11.25,
+                              "stroke": "$text-tertiary",
+                              "strokeWidth": 1.25
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "NftDe",
+                      "name": "Customize Saya for this workspace",
+                      "fill": "$text-secondary",
+                      "content": "Customize Saya for this workspace",
+                      "fontFamily": "$font-sans",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "s4ESIA",
+          "layoutPosition": "absolute",
+          "x": 0,
+          "y": 0,
+          "name": "Scrim",
+          "width": 1280,
+          "height": 720,
+          "fill": "$scrim",
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "Y85D0",
+              "name": "Workspace Picker Dialog",
+              "clip": true,
+              "width": 480,
+              "fill": "$surface-overlay",
+              "cornerRadius": "$radius-xl",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "effect": {
+                "type": "shadow",
+                "shadowType": "outer",
+                "color": "$shadow-color",
+                "offset": {
+                  "x": 0,
+                  "y": 8
+                },
+                "blur": 30
+              },
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "djgkE",
+                  "name": "Header",
+                  "width": "fill_container",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "SObYw",
+                      "name": "Title Group",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "G0Ynx",
+                          "name": "Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "folder-open",
+                          "library": "lucide",
+                          "fill": "$accent-text"
+                        },
+                        {
+                          "type": "text",
+                          "id": "AZ88u",
+                          "name": "Title",
+                          "fill": "$text-primary",
+                          "content": "Workspaces",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 14,
+                          "fontWeight": "semibold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "Rdcs1",
+                      "name": "Close",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "x",
+                      "library": "lucide",
+                      "fill": "$text-tertiary"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "u49lJ4",
+                  "name": "Body",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 2,
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "GvAJt",
+                      "name": "Section Label",
+                      "width": "fill_container",
+                      "padding": [
+                        4,
+                        8
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "J0w8y",
+                          "name": "Current Label",
+                          "fill": "$text-tertiary",
+                          "content": "CURRENT WORKSPACE",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "vDcp9",
+                      "name": "Current Row",
+                      "width": "fill_container",
+                      "fill": "$surface-raised",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "gap": 12,
+                      "padding": [
+                        8,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "skgFy",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "t4oDZ",
+                          "name": "Current Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "PPB7D",
+                              "name": "Current Name",
+                              "fill": "$text-primary",
+                              "content": "saya-harness",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "zfv2L",
+                              "name": "Current Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/saya-harness",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "agoMw",
+                          "name": "Check Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "check",
+                          "library": "lucide",
+                          "fill": "$accent-text"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "tNyvy",
+                      "name": "Recents Label",
+                      "width": "fill_container",
+                      "padding": [
+                        12,
+                        8,
+                        4,
+                        8
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "qRckn",
+                          "name": "Recents Label Text",
+                          "fill": "$text-tertiary",
+                          "content": "RECENT WORKSPACES",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "medium"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "YHNX8",
+                      "name": "Recent · AkaMemo",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "d9HJpu",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "F8qWkt",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "ARJPQ",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "AkaMemo",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "OXaqD",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/AkaMemo",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "Z8hb3m",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Jd7oS",
+                      "name": "Recent · ai-gateway",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "g4HWVX",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "JawCG",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "OgTNV",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "ai-gateway",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "l8BaK",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/ai-gateway",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "TGq3C",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Y6lFAc",
+                      "name": "Recent · soyo-site",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "gap": 12,
+                      "padding": [
+                        6,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "MVZDF",
+                          "name": "Folder Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "lXxM2",
+                          "name": "Recent Text",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "i9P5h",
+                              "name": "Recent Name",
+                              "fill": "$text-primary",
+                              "content": "soyo-site",
+                              "fontFamily": "$font-sans",
+                              "fontSize": 13,
+                              "fontWeight": "medium"
+                            },
+                            {
+                              "type": "text",
+                              "id": "C6ZXYs",
+                              "name": "Recent Path",
+                              "fill": "$text-tertiary",
+                              "content": "~/workflow/site",
+                              "fontFamily": "$font-mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "icon",
+                          "id": "lUizr",
+                          "name": "Remove",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "fcI0f",
+                  "name": "Footer",
+                  "width": "fill_container",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": {
+                    "top": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": [
+                    10,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "JZPbG",
+                      "name": "Open Other Row",
+                      "width": "fill_container",
+                      "cornerRadius": "$radius-md",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "strokeDash": [
+                        4,
+                        3
+                      ],
+                      "gap": 10,
+                      "padding": [
+                        8,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "NeWMb",
+                          "name": "Open Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder-open",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "fDPvF",
+                          "name": "Open Label",
+                          "fill": "$text-secondary",
+                          "content": "Open another workspace…",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Jh1Kd",
+                      "name": "Hint",
+                      "width": "fill_container",
+                      "padding": [
+                        0,
+                        4
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "uRthZ",
+                          "name": "Hint Text",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "New sessions will use the selected workspace.",
+                          "fontFamily": "$font-sans",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ],
   "themes": {

@@ -1138,6 +1138,9 @@ pub struct DesktopPrefsDto {
     /// Docked inspector state on wide viewports (`>= 1280px`).
     #[serde(default)]
     pub inspector_open: Option<bool>,
+    /// Recently used workspace directories, most recent first (absolute paths).
+    #[serde(default)]
+    pub recent_workspaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

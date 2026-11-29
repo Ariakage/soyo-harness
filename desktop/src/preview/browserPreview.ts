@@ -728,6 +728,10 @@ export function installBrowserPreviewMock(): boolean {
     conversation_font: "default" as string | null,
     reduce_motion: false as boolean | null,
     inspector_open: true as boolean | null,
+    recent_workspaces: [
+      "/workspace/AkaMemo",
+      "/workspace/ai-gateway",
+    ] as string[],
   };
   let previewGlobalPrompt = "# Workspace Instructions\nFollow AGENTS.md and keep design tokens centralized.";
 
@@ -1507,6 +1511,9 @@ export function installBrowserPreviewMock(): boolean {
             : {}),
           ...(req.inspector_open !== undefined
             ? { inspector_open: req.inspector_open }
+            : {}),
+          ...(req.recent_workspaces !== undefined
+            ? { recent_workspaces: req.recent_workspaces ?? [] }
             : {}),
         };
         return previewPrefs;

@@ -287,7 +287,7 @@ impl HostService {
                         .fingerprint()
                         .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
                     let mut updated = slot.prepared.session.clone();
-                    updated.workspace = workspace;
+                    updated.workspace = workspace.clone();
                     slot.prepared
                         .store
                         .update_session_config(&updated, &fingerprint)
@@ -295,14 +295,17 @@ impl HostService {
                         .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
                     slot.prepared.session = updated;
                     drop(guard);
+                    crate::prefs::add_recent_workspace(workspace.to_string_lossy().into_owned())
+                        .await;
                     return Ok(self.get_bootstrap_state_for(conn_id, session_id).await);
                 }
             }
             if let Some(cfg_mut) = &mut guard.config {
-                cfg_mut.cwd = workspace;
+                cfg_mut.cwd = workspace.clone();
             }
         }
 
+        crate::prefs::add_recent_workspace(workspace.to_string_lossy().into_owned()).await;
         Ok(self.get_bootstrap_state_for(conn_id, session_id).await)
     }
 

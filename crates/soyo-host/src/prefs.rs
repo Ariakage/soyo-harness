@@ -109,6 +109,30 @@ pub async fn get_desktop_prefs() -> Result<DesktopPrefsDto, DesktopError> {
     run_prefs_blocking(|| Ok(load_desktop_prefs())).await
 }
 
+/// Upper bound on the persisted workspace history; older entries drop off.
+const RECENT_WORKSPACES_MAX: usize = 12;
+
+/// Move `path` to the front of the recents list, deduplicating exact matches
+/// and trimming blanks; the list is capped at [`RECENT_WORKSPACES_MAX`].
+fn push_recent_workspace(list: &mut Vec<String>, path: String) {
+    list.retain(|entry| entry != &path);
+    list.insert(0, path);
+    list.retain(|entry| !entry.trim().is_empty());
+    list.truncate(RECENT_WORKSPACES_MAX);
+}
+
+/// Record a workspace directory at the front of the recents list. Best-effort:
+/// persistence failures never block the workspace switch itself.
+pub async fn add_recent_workspace(path: String) {
+    let _ = run_prefs_blocking(move || {
+        let mut prefs = load_desktop_prefs();
+        push_recent_workspace(&mut prefs.recent_workspaces, path);
+        save_desktop_prefs(&prefs)?;
+        Ok(prefs)
+    })
+    .await;
+}
+
 pub async fn set_nickname(nickname: Option<String>) -> Result<DesktopPrefsDto, DesktopError> {
     run_prefs_blocking(move || {
         let mut prefs = load_desktop_prefs();
@@ -140,9 +164,21 @@ pub async fn update_desktop_prefs(
     conversation_font: Option<String>,
     reduce_motion: Option<bool>,
     inspector_open: Option<bool>,
+    recent_workspaces: Option<Vec<String>>,
 ) -> Result<DesktopPrefsDto, DesktopError> {
     run_prefs_blocking(move || {
         let mut prefs = load_desktop_prefs();
+        if let Some(workspaces) = recent_workspaces {
+            let mut cleaned: Vec<String> = Vec::new();
+            for entry in workspaces {
+                let trimmed = entry.trim().to_owned();
+                if !trimmed.is_empty() && !cleaned.contains(&trimmed) {
+                    cleaned.push(trimmed);
+                }
+            }
+            cleaned.truncate(RECENT_WORKSPACES_MAX);
+            prefs.recent_workspaces = cleaned;
+        }
         if let Some(theme) = theme {
             match theme.as_str() {
                 "system" | "light" | "dark" => prefs.theme = Some(theme),
@@ -258,4 +294,29 @@ pub async fn set_global_prompt(content: String) -> Result<GlobalPromptDto, Deskt
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_recent_workspace;
+
+    #[test]
+    fn push_recent_workspace_prepends_and_dedupes() {
+        let mut list = vec!["/a".to_string(), "/b".to_string()];
+        push_recent_workspace(&mut list, "/b".to_string());
+        assert_eq!(list, vec!["/b", "/a"]);
+        push_recent_workspace(&mut list, "/c".to_string());
+        assert_eq!(list, vec!["/c", "/b", "/a"]);
+    }
+
+    #[test]
+    fn push_recent_workspace_drops_blanks_and_caps_at_max() {
+        let mut list: Vec<String> = (0..20).map(|i| format!("/w{i}")).collect();
+        list.push("   ".to_string());
+        push_recent_workspace(&mut list, "/new".to_string());
+        assert_eq!(list[0], "/new");
+        assert_eq!(list.len(), 12);
+        assert!(list.iter().all(|entry| !entry.trim().is_empty()));
+        assert!(!list.contains(&"/w19".to_string()));
+    }
 }

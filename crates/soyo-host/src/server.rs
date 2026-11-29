@@ -1352,15 +1352,29 @@ async fn dispatch(
             let conversation_font = param_opt_str(&params, "conversation_font").map(str::to_owned);
             let reduce_motion = param_opt(&params, "reduce_motion").and_then(Value::as_bool);
             let inspector_open = param_opt(&params, "inspector_open").and_then(Value::as_bool);
-            prefs::update_desktop_prefs(
-                theme,
-                font_size,
-                conversation_font,
-                reduce_motion,
-                inspector_open,
-            )
-            .await
-            .and_then(ok)
+            let r = async {
+                let recent_workspaces = params
+                    .get("recent_workspaces")
+                    .cloned()
+                    .map(serde_json::from_value::<Vec<String>>)
+                    .transpose()
+                    .map_err(|err| {
+                        DesktopError::new(
+                            "invalid_params",
+                            format!("update_desktop_prefs recent_workspaces: {err}"),
+                        )
+                    })?;
+                prefs::update_desktop_prefs(
+                    theme,
+                    font_size,
+                    conversation_font,
+                    reduce_motion,
+                    inspector_open,
+                    recent_workspaces,
+                )
+                .await
+            };
+            r.await.and_then(ok)
         }
         "get_user_name" => prefs::get_user_name().await.and_then(ok),
         "get_global_prompt" => prefs::get_global_prompt().await.and_then(ok),

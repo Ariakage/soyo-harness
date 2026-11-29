@@ -22,4 +22,5 @@ pub struct UpdateDesktopPrefsParams {
     pub conversation_font: Option<String>,
     pub reduce_motion: Option<bool>,
     pub inspector_open: Option<bool>,
+    pub recent_workspaces: Option<Vec<String>>,
 }

@@ -113,6 +113,19 @@ export interface UiMessages {
     exportShare: string;
     branchUnsupported: string;
   };
+  workspacePicker: {
+    title: string;
+    currentSection: string;
+    recentsSection: string;
+    empty: string;
+    openOther: string;
+    newSessionsHint: string;
+    sessionHint: string;
+    activeSessionHint: string;
+    remove: string;
+    browseTitle: string;
+    closeAria: string;
+  };
   composer: {
     placeholderApproval: string;
     placeholderActive: string;
@@ -864,6 +877,20 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       copyMessage: "Copy message",
       exportShare: "Export / share",
       branchUnsupported: "Branch session from this message (not yet supported by the runtime)",
+    },
+    workspacePicker: {
+      title: "Workspaces",
+      currentSection: "Current workspace",
+      recentsSection: "Recent workspaces",
+      empty: "No other workspaces yet. Workspaces you use will appear here.",
+      openOther: "Open another workspace…",
+      newSessionsHint: "New sessions will use the selected workspace.",
+      sessionHint: "The current session moves to the selected workspace.",
+      activeSessionHint:
+        "Applies to the active session once its current run finishes.",
+      remove: "Remove from list",
+      browseTitle: "Choose workspace directory",
+      closeAria: "Close workspace picker",
     },
     composer: {
       placeholderApproval: "Steer the run, or reply to approval above…",
@@ -1650,6 +1677,19 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       exportShare: "导出 / 分享",
       branchUnsupported: "从此消息创建会话分支（运行时暂不支持）",
     },
+    workspacePicker: {
+      title: "工作目录",
+      currentSection: "当前工作目录",
+      recentsSection: "最近使用的工作目录",
+      empty: "暂无其他工作目录。你使用过的目录会显示在这里。",
+      openOther: "打开其他工作目录…",
+      newSessionsHint: "新会话将使用所选的工作目录。",
+      sessionHint: "当前会话将迁移到所选的工作目录。",
+      activeSessionHint: "将在当前运行结束后应用到当前会话。",
+      remove: "从列表中移除",
+      browseTitle: "选择工作目录",
+      closeAria: "关闭工作目录选择器",
+    },
     composer: {
       placeholderApproval: "引导当前运行，或在上方回复审批请求…",
       placeholderActive: "继续输入以引导运行，或按 Esc / 停止…",
@@ -2423,6 +2463,19 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       copyMessage: "複製訊息",
       exportShare: "匯出 / 分享",
       branchUnsupported: "從此訊息建立分支（執行階段尚未支援）",
+    },
+    workspacePicker: {
+      title: "工作目錄",
+      currentSection: "目前工作目錄",
+      recentsSection: "最近使用的工作目錄",
+      empty: "尚無其他工作目錄。你使用過的目錄會顯示在這裡。",
+      openOther: "開啟其他工作目錄…",
+      newSessionsHint: "新工作階段將使用所選的工作目錄。",
+      sessionHint: "目前的工作階段將移轉到所選的工作目錄。",
+      activeSessionHint: "將在目前執行結束後套用到目前的工作階段。",
+      remove: "從清單中移除",
+      browseTitle: "選擇工作目錄",
+      closeAria: "關閉工作目錄選擇器",
     },
     composer: {
       placeholderApproval: "引導目前執行，或在上方回覆核准請求…",

@@ -55,6 +55,7 @@ import { LanguageDialog } from "./components/LanguageDialog";
 import { MarkdownRenderer } from "./components/MarkdownRenderer";
 import { GoalsDialog } from "./components/GoalsDialog";
 import { SessionBrowserDialog } from "./components/SessionBrowserDialog";
+import { WorkspacePickerDialog } from "./components/WorkspacePickerDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { SetupWizard } from "./components/SetupWizard";
 import { SquaresLoader } from "./components/SquaresLoader";
@@ -249,6 +250,7 @@ export function App() {
   const [drawerInspectorOpen, setDrawerInspectorOpen] = useState(false);
 
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [setupDismissed, setSetupDismissed] = useState(false);
@@ -1457,7 +1459,8 @@ export function App() {
 
                   <button
                     type="button"
-                    onClick={() => handleOpenSettings("general")}
+                    onClick={() => setWorkspacePickerOpen(true)}
+                    aria-label={t.workspacePicker.title}
                     className="-mt-px flex w-full max-w-[592px] items-center justify-between gap-2 rounded-b-[var(--radius-lg)] border border-t-0 border-[var(--border)] bg-[var(--surface-raised)] px-3.5 py-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -2050,6 +2053,10 @@ export function App() {
           return resumeSession(id, accept);
         }}
         onClearConfigChange={clearConfigChangePrompt}
+      />
+      <WorkspacePickerDialog
+        open={workspacePickerOpen}
+        onClose={() => setWorkspacePickerOpen(false)}
       />
       <SettingsDialog
         open={settingsOpen}

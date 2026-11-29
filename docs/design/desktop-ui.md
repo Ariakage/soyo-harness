@@ -191,6 +191,11 @@
 | Settings › Observe · 诊断（`1280×840`） | [settings-observe-diagnose-dark-1280x840.png](screenshots/desktop/settings-observe-diagnose-dark-1280x840.png) | — |
 | Settings › Observe · 报告（`1280×840`） | [settings-observe-report-dark-1280x840.png](screenshots/desktop/settings-observe-report-dark-1280x840.png) | — |
 
+工作目录选择器（2026-11-29 起）：Home 空态输入框下方的工作目录 pill 不再跳转 Settings，改为打开专用 Workspace Picker——列出当前工作目录、最近使用的工作目录（用户级持久化于 `~/.soyo/desktop_prefs.json`，与历史会话目录并集去重），底部「Open another workspace…」经原生目录对话框切换。切换语义：Home 态切换作用于后续新会话；已有会话绑定时迁移当前会话（运行中须先停止）。设计稿见 `desktop-ui.pen` 的 `17 · Workspace Picker`（暗/明两帧）。
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 工作目录选择器（`1280×840`） | [workspace-picker-dark-1280x840.png](screenshots/desktop/workspace-picker-dark-1280x840.png) | [workspace-picker-light-1280x840.png](screenshots/desktop/workspace-picker-light-1280x840.png) |
 
 惰性会话创建（2026-11-29 起）：点击 New session 只进入本地草稿态（即 Home 空态），在最近列表不产生任何条目；第一条消息真正发出时才创建会话并以首条消息派生标题进入 Recents。以下截图按同一无头 CDP 流程补拍，覆盖「草稿未发送」「发送后会话落列」两个关键状态：
 

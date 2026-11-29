@@ -104,6 +104,9 @@ export interface AppState {
   inspectorOpenPref: boolean | null;
   helperReconnecting: boolean;
   error: DesktopError | null;
+  /** Recently used workspace directories (most recent first), persisted
+   * user-level by the helper. */
+  recentWorkspaces: string[];
   /** One-shot composer seed for text that must survive the home→conversation
    * remount — e.g. a first submission that failed before creating the
    * session. Consumed (cleared) as soon as a composer adopts it. */
@@ -144,6 +147,8 @@ export interface AppState {
   setLocale: (locale: LocaleId) => void;
   setNickname: (nickname: string | null) => Promise<boolean>;
   setAvatar: (sourcePath: string | null) => Promise<boolean>;
+  switchWorkspace: (path: string) => Promise<boolean>;
+  removeRecentWorkspace: (path: string) => void;
   setTheme: (theme: ThemePreference) => Promise<void>;
   setFontSize: (fontSize: ConversationFontSize) => Promise<void>;
   setConversationFont: (conversationFont: ConversationFont) => Promise<void>;
@@ -564,6 +569,7 @@ export const useAppStore = create<AppState>((set, get) => {
     conversation_font?: string;
     reduce_motion?: boolean;
     inspector_open?: boolean;
+    recent_workspaces?: string[];
   }) => {
     void commands
       .updateDesktopPrefs({
@@ -572,6 +578,7 @@ export const useAppStore = create<AppState>((set, get) => {
         conversation_font: patch.conversation_font ?? null,
         reduce_motion: patch.reduce_motion ?? null,
         inspector_open: patch.inspector_open ?? null,
+        recent_workspaces: patch.recent_workspaces ?? null,
       })
       .catch(() => {});
   };
@@ -638,6 +645,7 @@ export const useAppStore = create<AppState>((set, get) => {
     inspectorOpenPref: null,
     helperReconnecting: false,
     error: null,
+    recentWorkspaces: [],
     restoredDraft: null,
 
     applyBootstrap: (boot) => {
@@ -820,6 +828,9 @@ export const useAppStore = create<AppState>((set, get) => {
             typeof prefs?.inspector_open === "boolean"
               ? prefs.inspector_open
               : null,
+          recentWorkspaces: Array.isArray(prefs?.recent_workspaces)
+            ? prefs.recent_workspaces
+            : [],
           helperReconnecting: false,
         };
         if (bootRes.status === "ok") {
@@ -1292,6 +1303,43 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    switchWorkspace: async (path) => {
+      try {
+        const res = await commands.setWorkspace(path);
+        if (res.status === "ok") {
+          get().applyBootstrap(res.data);
+          // Keep the local recents in sync without waiting for a restart:
+          // the helper prepends on every successful switch, so mirror that
+          // ordering here.
+          set((state) => {
+            const key = res.data.workspace.replace(/\/+$/, "");
+            return {
+              recentWorkspaces: [
+                res.data.workspace,
+                ...state.recentWorkspaces.filter(
+                  (w) => w.replace(/\/+$/, "") !== key
+                ),
+              ].slice(0, 12),
+            };
+          });
+          return true;
+        }
+        set({ error: res.error });
+        return false;
+      } catch (err) {
+        reportError(normalizeError(err));
+        return false;
+      }
+    },
+
+    removeRecentWorkspace: (path) => {
+      const key = path.replace(/\/+$/, "");
+      const next = get().recentWorkspaces.filter(
+        (w) => w.replace(/\/+$/, "") !== key
+      );
+      set({ recentWorkspaces: next });
+      persistPrefs({ recent_workspaces: next });
+    },
 
     setTheme: async (theme) => {
       const state = get();

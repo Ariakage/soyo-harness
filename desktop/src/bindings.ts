@@ -294,6 +294,8 @@ export type DesktopPrefsDto_Deserialize = {
 	reduce_motion?: boolean | null,
 	/**  Docked inspector state on wide viewports (`>= 1280px`). */
 	inspector_open?: boolean | null,
+	/**  Recently used workspace directories, most recent first (absolute paths). */
+	recent_workspaces?: string[],
 };
 
 export type DesktopPrefsDto_Serialize = {
@@ -310,6 +312,8 @@ export type DesktopPrefsDto_Serialize = {
 	reduce_motion: boolean | null,
 	/**  Docked inspector state on wide viewports (`>= 1280px`). */
 	inspector_open: boolean | null,
+	/**  Recently used workspace directories, most recent first (absolute paths). */
+	recent_workspaces: string[],
 };
 
 /**  Unified channel message pushed during an active run. */
@@ -1419,6 +1423,7 @@ export type UpdateDesktopPrefsParams_Deserialize = {
 	conversation_font?: string | null,
 	reduce_motion?: boolean | null,
 	inspector_open?: boolean | null,
+	recent_workspaces?: string[] | null,
 };
 
 export type UpdateDesktopPrefsParams_Serialize = {
@@ -1427,6 +1432,7 @@ export type UpdateDesktopPrefsParams_Serialize = {
 	conversation_font: string | null,
 	reduce_motion: boolean | null,
 	inspector_open: boolean | null,
+	recent_workspaces: string[] | null,
 };
 
 /**

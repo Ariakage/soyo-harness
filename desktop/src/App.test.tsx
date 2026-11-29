@@ -2107,4 +2107,108 @@ describe("App Stage 3 runtime integration", () => {
     });
   });
 
+  it("opens the workspace picker from the home pill and switches workspace", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    const switched = sampleBootstrap();
+    switched.session = null;
+    switched.workspace = "/workspace/ai-gateway";
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") {
+        return useAppStore.getState().bootstrap?.workspace === "/workspace/ai-gateway"
+          ? switched
+          : bootless;
+      }
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "get_desktop_prefs") {
+        return {
+          nickname: null,
+          avatar_data: null,
+          recent_workspaces: ["/workspace/AkaMemo", "/workspace/ai-gateway"],
+        };
+      }
+      if (cmd === "set_workspace") {
+        expect((args as { path: string }).path).toBe("/workspace/ai-gateway");
+        return switched;
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+
+    // The pill under the composer opens the dedicated picker, not Settings.
+    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
+    const dialog = await screen.findByTestId("workspace-picker-dialog");
+    expect(within(dialog).getByText("Current workspace")).toBeTruthy();
+    // Persisted recents are listed alongside workspaces of known sessions.
+    expect(within(dialog).getByText("AkaMemo")).toBeTruthy();
+    expect(within(dialog).getByText("ai-gateway")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "New sessions will use the selected workspace."
+      )
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByText("ai-gateway"));
+    await waitFor(() => {
+      expect(useAppStore.getState().bootstrap?.workspace).toBe(
+        "/workspace/ai-gateway"
+      );
+    });
+    // Successful switch closes the dialog and syncs the local recents order.
+    await waitFor(() => {
+      expect(screen.queryByTestId("workspace-picker-dialog")).toBeNull();
+    });
+    expect(useAppStore.getState().recentWorkspaces[0]).toBe(
+      "/workspace/ai-gateway"
+    );
+  });
+
+  it("removing a workspace from the picker persists the pruned recents list", async () => {
+    const bootless = sampleBootstrap();
+    bootless.session = null;
+    let capturedPrefsUpdate: Record<string, unknown> | null = null;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return bootless;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "get_desktop_prefs") {
+        return {
+          nickname: null,
+          avatar_data: null,
+          recent_workspaces: ["/workspace/AkaMemo", "/workspace/ai-gateway"],
+        };
+      }
+      if (cmd === "update_desktop_prefs") {
+        capturedPrefsUpdate = (args as { params: Record<string, unknown> }).params;
+        return { nickname: null, avatar_data: null, recent_workspaces: [] };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-empty-state")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
+    const dialog = await screen.findByTestId("workspace-picker-dialog");
+    const removeButtons = within(dialog).getAllByRole("button", {
+      name: "Remove from list",
+    });
+    fireEvent.click(removeButtons[0]);
+
+    await waitFor(() => {
+      expect(capturedPrefsUpdate).not.toBeNull();
+    });
+    expect(
+      (capturedPrefsUpdate as unknown as { recent_workspaces: string[] })
+        .recent_workspaces
+    ).toEqual(["/workspace/ai-gateway"]);
+    expect(useAppStore.getState().recentWorkspaces).toEqual([
+      "/workspace/ai-gateway",
+    ]);
+  });
 });
