@@ -1547,7 +1547,10 @@ scopes = ["docs:read"]
             }
         }
         // Release the runtime's claim on the session before archiving.
-        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+        state
+            .release_session_for(0, Some(session_id.as_str()))
+            .await
+            .unwrap();
 
         state.set_session_archived(&session_id, true).await.unwrap();
         let active_page = state.list_sessions_page(Some(1), false).await.unwrap();
@@ -1565,11 +1568,19 @@ scopes = ["docs:read"]
         state.set_session_archived(&session_id, true).await.unwrap();
         let again = state.list_sessions_page(Some(1), true).await.unwrap();
         assert_eq!(
-            again.items.iter().find(|i| i.id == session_id).unwrap().archived_at,
+            again
+                .items
+                .iter()
+                .find(|i| i.id == session_id)
+                .unwrap()
+                .archived_at,
             Some(first_stamp)
         );
 
-        state.set_session_archived(&session_id, false).await.unwrap();
+        state
+            .set_session_archived(&session_id, false)
+            .await
+            .unwrap();
         let restored = state.list_sessions_page(Some(1), false).await.unwrap();
         let row = restored
             .items
@@ -1604,7 +1615,10 @@ scopes = ["docs:read"]
                 break;
             }
         }
-        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+        state
+            .release_session_for(0, Some(session_id.as_str()))
+            .await
+            .unwrap();
 
         state.delete_session(&session_id).await.unwrap();
         let page = state.list_sessions_page(Some(1), true).await.unwrap();
@@ -1647,12 +1661,18 @@ scopes = ["docs:read"]
             }
         }
         // The slot is still tracked (no release) — both operations refuse.
-        let err = state.set_session_archived(&session_id, true).await.unwrap_err();
+        let err = state
+            .set_session_archived(&session_id, true)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "session_busy");
         let err = state.delete_session(&session_id).await.unwrap_err();
         assert_eq!(err.code, "session_busy");
 
-        state.release_session_for(0, Some(session_id.as_str())).await.unwrap();
+        state
+            .release_session_for(0, Some(session_id.as_str()))
+            .await
+            .unwrap();
         state.set_session_archived(&session_id, true).await.unwrap();
     }
 }
