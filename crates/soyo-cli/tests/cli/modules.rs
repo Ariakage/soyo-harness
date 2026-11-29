@@ -254,6 +254,6 @@ identity_sha256 = "{sha}"
         conflict_json["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("not both")
+            .contains("either the native worker or the dedicated VM backend")
     );
 }

@@ -647,7 +647,7 @@ mod tests {
         assert!(
             err.0
                 .message
-                .contains("native worker or the VM backend, not both")
+                .contains("either the native worker or the dedicated VM backend")
         );
         assert_eq!(load_overrides(dir.path()).unwrap().vm, None);
     }
