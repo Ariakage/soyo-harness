@@ -127,7 +127,7 @@ pub async fn resolve_session_id(
                 Err(error) => BoundaryError::new("storage_error", error.to_string()),
             })?
     };
-    let summaries = store.list_sessions(0, 64).await?;
+    let summaries = store.list_sessions(0, 64, Some(false)).await?;
     summaries
         .into_iter()
         .find(|summary| summary.workspace == workspace)

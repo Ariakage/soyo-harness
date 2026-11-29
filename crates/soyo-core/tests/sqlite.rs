@@ -118,7 +118,7 @@ async fn session_creation_listing_and_config_are_atomic() -> Result<(), Box<dyn 
     store.create_session(&session, "profile-hash").await?;
     assert!(store.create_session(&session, "other").await.is_err());
     assert_eq!(store.fingerprint(session.id).await?, "profile-hash");
-    let listed = store.list_sessions(0, 20).await?;
+    let listed = store.list_sessions(0, 20, None).await?;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, session.id);
     assert_eq!(listed[0].title.as_deref(), Some("task"));
@@ -536,7 +536,12 @@ async fn migration_creates_a_consistent_backup_and_preserves_sessions()
     drop(store);
     let path = temp.path().join("sessions.sqlite3");
     let db = Connection::open(&path)?;
-    db.execute_batch("DROP INDEX sessions_updated; PRAGMA user_version=1;")?;
+    // Rebuild the genuine v1 shape: no `sessions_updated` index and no
+    // `archived_at` column (both are later migrations). Indexes referencing
+    // the column must drop before it does.
+    db.execute_batch(
+        "DROP INDEX sessions_updated; DROP INDEX sessions_archived; ALTER TABLE sessions DROP COLUMN archived_at; PRAGMA user_version=1;",
+    )?;
     drop(db);
     let migrated = SqliteStore::open(temp.path(), vec![])?;
     assert_eq!(
@@ -569,7 +574,39 @@ async fn migration_creates_a_consistent_backup_and_preserves_sessions()
     let db = Connection::open(path)?;
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        2
+        3
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn migration_from_v2_adds_archived_at_and_preserves_sessions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let (session, _) = fixture(temp.path());
+    let store = SqliteStore::open(temp.path(), vec![])?;
+    store.create_session(&session, "hash").await?;
+    drop(store);
+    let path = temp.path().join("sessions.sqlite3");
+    let db = Connection::open(&path)?;
+    // Rebuild the genuine v2 shape: `sessions_updated` exists, `archived_at`
+    // does not. The index must drop first — SQLite validates it against the
+    // column list when the column goes away.
+    db.execute_batch("DROP INDEX sessions_archived; ALTER TABLE sessions DROP COLUMN archived_at; PRAGMA user_version=2;")?;
+    drop(db);
+    let migrated = SqliteStore::open(temp.path(), vec![])?;
+    assert_eq!(
+        migrated.load_session(session.id).await?,
+        Some(session.clone())
+    );
+    let listed = migrated.list_sessions(0, 20, None).await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].archived_at, None);
+    drop(migrated);
+    let db = Connection::open(path)?;
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        3
     );
     Ok(())
 }
@@ -585,7 +622,7 @@ async fn failed_migration_keeps_original_database_and_backup()
     let path = temp.path().join("sessions.sqlite3");
     let db = Connection::open(&path)?;
     db.execute_batch(
-        "DROP INDEX sessions_updated; CREATE TABLE sessions_updated(x); PRAGMA user_version=1;",
+        "DROP INDEX sessions_updated; DROP INDEX sessions_archived; ALTER TABLE sessions DROP COLUMN archived_at; CREATE TABLE sessions_updated(x); PRAGMA user_version=1;",
     )?;
     drop(db);
     assert!(SqliteStore::open(temp.path(), vec![]).is_err());
@@ -1224,5 +1261,115 @@ async fn usage_metrics_since_returns_metrics_joined_with_run_start()
     assert_eq!(usage.input_tokens, Some(100));
     assert!(usage.estimated);
     assert!(store.usage_metrics_since(i64::MAX).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_roundtrip_preserves_listing_and_history() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp = TempDir::new()?;
+    let (session, run) = fixture(temp.path());
+    let store = SqliteStore::open(temp.path(), vec![])?;
+    store
+        .commit(&[
+            StoreChange::Session(session.clone()),
+            StoreChange::RunStarted(run.clone()),
+        ])
+        .await?;
+
+    // Active-only listing shows the fresh session; archived-only does not.
+    assert_eq!(store.list_sessions(0, 20, Some(false)).await?.len(), 1);
+    assert!(store.list_sessions(0, 20, Some(true)).await?.is_empty());
+
+    store.set_session_archived(session.id, true).await?;
+    let active = store.list_sessions(0, 20, Some(false)).await?;
+    assert!(active.is_empty());
+    let archived = store.list_sessions(0, 20, Some(true)).await?;
+    assert_eq!(archived.len(), 1);
+    let stamped = archived[0].archived_at.ok_or("archive timestamp missing")?;
+    assert!(stamped > 0);
+    // The unfiltered listing carries the flag too.
+    let all = store.list_sessions(0, 20, None).await?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].archived_at, Some(stamped));
+    // Re-archiving keeps the first timestamp.
+    store.set_session_archived(session.id, true).await?;
+    let again = store.list_sessions(0, 20, Some(true)).await?;
+    assert_eq!(again[0].archived_at, Some(stamped));
+
+    // Content is fully preserved: the session and its run still load.
+    assert_eq!(store.load_session(session.id).await?, Some(session.clone()));
+    assert!(store.has_unfinished_run(session.id).await?);
+
+    store.set_session_archived(session.id, false).await?;
+    let restored = store.list_sessions(0, 20, Some(false)).await?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].archived_at, None);
+    assert!(store.list_sessions(0, 20, Some(true)).await?.is_empty());
+
+    // Archiving a session that does not exist fails rather than inventing it.
+    assert!(
+        store
+            .set_session_archived(SessionId::new(), true)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_session_removes_every_dependent_row() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let (session, run) = fixture(temp.path());
+    let store = SqliteStore::open(temp.path(), vec![])?;
+    let c = call();
+    store
+        .commit(&[
+            StoreChange::Session(session.clone()),
+            StoreChange::RunStarted(run.clone()),
+            StoreChange::ToolIntent {
+                run_id: run.id,
+                call: c.clone(),
+            },
+            StoreChange::Event(event(&session, &run, 1)),
+        ])
+        .await?;
+    assert!(store.load_session(session.id).await?.is_some());
+
+    store.delete_session(session.id).await?;
+    assert!(store.load_session(session.id).await?.is_none());
+    assert!(store.list_sessions(0, 20, None).await?.is_empty());
+
+    // Every dependent table is empty for the deleted session.
+    let db = Connection::open(store.path())?;
+    for (table, column, key) in [
+        ("messages", "session_id", session.id.0.to_string()),
+        ("session_config", "session_id", session.id.0.to_string()),
+        ("runs", "session_id", session.id.0.to_string()),
+        ("events", "session_id", session.id.0.to_string()),
+        ("change_log", "session_id", session.id.0.to_string()),
+    ] {
+        let count: i64 = db.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE {column}=?1"),
+            [&key],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 0, "{table} rows survived delete");
+    }
+    let tool_rows: i64 = db.query_row(
+        "SELECT COUNT(*) FROM tool_calls WHERE run_id=?1",
+        [run.id.0.to_string()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(tool_rows, 0);
+
+    // Deleting again or deleting an unknown id fails closed.
+    assert!(store.delete_session(session.id).await.is_err());
+    assert!(store.delete_session(SessionId::new()).await.is_err());
+
+    // The store stays healthy for new sessions after a delete.
+    let (replacement, _) = fixture(temp.path());
+    store.create_session(&replacement, "hash").await?;
+    assert_eq!(store.list_sessions(0, 20, None).await?.len(), 1);
     Ok(())
 }

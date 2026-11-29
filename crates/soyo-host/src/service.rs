@@ -715,7 +715,7 @@ impl HostService {
         .await
         .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
         let summaries = store
-            .list_sessions(offset, SESSIONS_PAGE_SIZE)
+            .list_sessions(offset, SESSIONS_PAGE_SIZE, Some(false))
             .await
             .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
         let items = summaries

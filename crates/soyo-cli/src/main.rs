@@ -1828,7 +1828,7 @@ async fn query_sessions(
                 .checked_sub(1)
                 .and_then(|v| v.checked_mul(20))
                 .ok_or("invalid page")?;
-            serde_json::to_value(store.list_sessions(offset, 20).await?)?
+            serde_json::to_value(store.list_sessions(offset, 20, Some(false)).await?)?
         }
         SessionAction::Show { session_id } => {
             let id = session::parse_id(session_id)?;

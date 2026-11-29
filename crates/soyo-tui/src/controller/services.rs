@@ -514,7 +514,7 @@ impl App {
                             .map_err(|_| {
                                 failure("ui_worker_failed", text::SESSION_LIST_WORKER_FAILED)
                             })??;
-                    let sessions = store.list_sessions(offset, 20).await?;
+                    let sessions = store.list_sessions(offset, 20, Some(false)).await?;
                     if checking.is_cancelled() {
                         return Err(failure("cancelled", text::SESSION_LIST_CANCELLED));
                     }

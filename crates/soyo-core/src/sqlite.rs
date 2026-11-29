@@ -30,7 +30,7 @@ pub use snapshot::{SessionSnapshot, SnapshotLimits};
 
 const DB_NAME: &str = "sessions.sqlite3";
 const APPLICATION_ID: i64 = 0x5341_5941;
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// One possible durable session location during an interrupted metadata update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +197,7 @@ const SCHEMA: &str = r#"
 CREATE TABLE sessions (
  id TEXT PRIMARY KEY, metadata TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
  updated_at INTEGER NOT NULL DEFAULT (unixepoch()), event_seq INTEGER NOT NULL DEFAULT 0,
- change_seq INTEGER NOT NULL DEFAULT 0
+ change_seq INTEGER NOT NULL DEFAULT 0, archived_at INTEGER
 );
 CREATE TABLE messages (
  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -229,8 +229,13 @@ CREATE TABLE change_log (
 );
 CREATE INDEX runs_by_session ON runs(session_id,started_at);
 CREATE INDEX sessions_updated ON sessions(updated_at DESC);
+CREATE INDEX sessions_archived ON sessions(archived_at);
 "#;
 const V2_MIGRATION: &str = "CREATE INDEX sessions_updated ON sessions(updated_at DESC)";
+const V3_MIGRATION: &str = "
+ALTER TABLE sessions ADD COLUMN archived_at INTEGER;
+CREATE INDEX sessions_archived ON sessions(archived_at);
+";
 fn error(code: &str, message: &str) -> BoundaryError {
     BoundaryError(
         ErrorInfo {
@@ -297,18 +302,33 @@ fn check_schema(conn: &Connection) -> Result<(), BoundaryError> {
     if checked != "ok" {
         return Err(error("storage_corrupt", "database integrity check failed"));
     }
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sql_error)?;
+    // `archived_at` only exists at schema v3+; a v2 database mid-migration
+    // still passes the completeness check against the v2 column set.
+    let session_columns: &[&str] = if version >= 3 {
+        &[
+            "id",
+            "metadata",
+            "created_at",
+            "updated_at",
+            "event_seq",
+            "change_seq",
+            "archived_at",
+        ]
+    } else {
+        &[
+            "id",
+            "metadata",
+            "created_at",
+            "updated_at",
+            "event_seq",
+            "change_seq",
+        ]
+    };
     for (table, columns) in [
-        (
-            "sessions",
-            &[
-                "id",
-                "metadata",
-                "created_at",
-                "updated_at",
-                "event_seq",
-                "change_seq",
-            ][..],
-        ),
+        ("sessions", session_columns),
         ("messages", &["session_id", "ordinal", "item"][..]),
         ("session_config", &["session_id", "fingerprint"][..]),
         (
@@ -363,8 +383,17 @@ fn check_schema(conn: &Connection) -> Result<(), BoundaryError> {
     }
     Ok(())
 }
-fn backup_v1(conn: &Connection, root: &Path) -> Result<(), BoundaryError> {
-    let path = root.join(format!("{DB_NAME}.v1-{}.backup", uuid::Uuid::now_v7()));
+/// Copy the database into a fresh `*.backup` file before a schema migration
+/// and verify the copy carries the pre-migration `user_version`/`application_id`.
+fn backup_before_migration(
+    conn: &Connection,
+    root: &Path,
+    from_version: i64,
+) -> Result<(), BoundaryError> {
+    let path = root.join(format!(
+        "{DB_NAME}.v{from_version}-{}.backup",
+        uuid::Uuid::now_v7()
+    ));
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -395,7 +424,7 @@ fn backup_v1(conn: &Connection, root: &Path) -> Result<(), BoundaryError> {
     let app: i64 = destination
         .pragma_query_value(None, "application_id", |r| r.get(0))
         .map_err(sql_error)?;
-    if version != 1 || app != APPLICATION_ID {
+    if version != from_version || app != APPLICATION_ID {
         return Err(error("storage_corrupt", "invalid migration backup"));
     }
     drop(destination);
@@ -1197,6 +1226,10 @@ pub struct SessionSummary {
     pub title: Option<String>,
     pub updated_at: i64,
     pub last_status: Option<crate::contract::RunStatus>,
+    /// Unix timestamp of archiving; `None` for active sessions. Archived
+    /// sessions stay fully readable and restorable — archiving never deletes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
 }
 /// Durable repairs made when exclusively opening an interrupted session.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1492,28 +1525,140 @@ impl SqliteStore {
         Ok(SessionLock(file))
     }
     /// Return one page in descending update order. Unfinished runs have no final status.
+    /// `archived` selects which sessions are listed: `Some(false)` active only,
+    /// `Some(true)` archived only, `None` both.
     pub async fn list_sessions(
         &self,
         offset: u64,
         limit: u64,
+        archived: Option<bool>,
     ) -> Result<Vec<SessionSummary>, BoundaryError> {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || {
             let conn = inner.lock().map_err(|_| error("storage_error", "database lock failed"))?;
             let offset = i64::try_from(offset).map_err(|_| error("invalid_argument", "offset is too large"))?;
             let limit = i64::try_from(limit).map_err(|_| error("invalid_argument", "limit is too large"))?;
-            let mut stmt = conn.prepare("SELECT s.metadata,s.updated_at,(SELECT item FROM messages WHERE session_id=s.id AND json_extract(item,'$.kind')='user_text' ORDER BY ordinal LIMIT 1),(SELECT result FROM runs WHERE session_id=s.id ORDER BY started_at DESC, rowid DESC LIMIT 1) FROM sessions s ORDER BY s.updated_at DESC,s.rowid DESC LIMIT ?1 OFFSET ?2").map_err(sql_error)?;
-            let rows = stmt.query_map(params![limit, offset], |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, Option<String>>(2)?,r.get::<_, Option<String>>(3)?))).map_err(sql_error)?;
+            let filter = match archived {
+                Some(true) => "WHERE s.archived_at IS NOT NULL",
+                Some(false) => "WHERE s.archived_at IS NULL",
+                None => "",
+            };
+            let sql = format!("SELECT s.metadata,s.updated_at,s.archived_at,(SELECT item FROM messages WHERE session_id=s.id AND json_extract(item,'$.kind')='user_text' ORDER BY ordinal LIMIT 1),(SELECT result FROM runs WHERE session_id=s.id ORDER BY started_at DESC, rowid DESC LIMIT 1) FROM sessions s {filter} ORDER BY s.updated_at DESC,s.rowid DESC LIMIT ?1 OFFSET ?2");
+            let mut stmt = conn.prepare(&sql).map_err(sql_error)?;
+            let rows = stmt.query_map(params![limit, offset], |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, Option<i64>>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, Option<String>>(4)?))).map_err(sql_error)?;
             let mut result = Vec::new();
             for row in rows {
-                let (metadata, updated_at, title, last) = row.map_err(sql_error)?;
+                let (metadata, updated_at, archived_at, title, last) = row.map_err(sql_error)?;
                 let session: Session = serde_json::from_str(&metadata).map_err(|_| error("storage_corrupt", "invalid session data"))?;
                 let title = title.map(|v| serde_json::from_str::<HistoryItem>(&v).map_err(|_| error("storage_corrupt", "invalid stored history"))).transpose()?.and_then(|v| match v { HistoryItem::UserText(s) => Some(crate::media::display(&s).chars().take(80).collect()), _ => None });
                 let last_status = last.map(|v| serde_json::from_str::<crate::contract::RunResult>(&v).map(|v| v.status).map_err(|_| error("storage_corrupt", "invalid stored run"))).transpose()?;
-                result.push(SessionSummary { id: session.id, workspace: session.workspace, work_mode: session.work_mode, profile: session.profile, title, updated_at, last_status });
+                result.push(SessionSummary { id: session.id, workspace: session.workspace, work_mode: session.work_mode, profile: session.profile, title, updated_at, last_status, archived_at });
             }
             Ok(result)
         }).await.map_err(|_| error("storage_error", "database worker failed"))?
+    }
+
+    /// Archive or restore a session. Archiving is reversible metadata: the row,
+    /// messages and runs are untouched, so a restored session resumes exactly as
+    /// before. Re-archiving keeps the first archive timestamp; restoring clears it.
+    /// Neither operation touches `updated_at` — list ordering is unaffected.
+    pub async fn set_session_archived(
+        &self,
+        session_id: SessionId,
+        archived: bool,
+    ) -> Result<(), BoundaryError> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = inner
+                .lock()
+                .map_err(|_| error("storage_error", "database lock failed"))?;
+            let key = id(session_id.0);
+            let updated = if archived {
+                conn.execute(
+                    "UPDATE sessions SET archived_at=COALESCE(archived_at, unixepoch()) WHERE id=?1",
+                    [&key],
+                )
+                .map_err(sql_error)?
+            } else {
+                conn.execute("UPDATE sessions SET archived_at=NULL WHERE id=?1", [&key])
+                    .map_err(sql_error)?
+            };
+            if updated != 1 {
+                return Err(error("session_not_found", "session does not exist"));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| error("storage_error", "database worker failed"))?
+    }
+
+    /// Irreversibly delete one session and every dependent row (messages, runs,
+    /// tool calls, approvals, events, change log, fingerprint) in a single
+    /// transaction. The caller must hold the session lock; live sessions must
+    /// never reach this path. Orphaned guard/lock files are removed afterwards
+    /// on a best-effort basis.
+    pub async fn delete_session(&self, session_id: SessionId) -> Result<(), BoundaryError> {
+        let inner = self.inner.clone();
+        let root = self
+            .path
+            .parent()
+            .ok_or_else(|| error("storage_error", "invalid data directory"))?
+            .to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = inner
+                .lock()
+                .map_err(|_| error("storage_error", "database lock failed"))?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql_error)?;
+            let key = id(session_id.0);
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
+                    [&key],
+                    |r| r.get(0),
+                )
+                .map_err(sql_error)?;
+            if !exists {
+                return Err(error("session_not_found", "session does not exist"));
+            }
+            // Explicitly clear dependents: only `messages`/`session_config`
+            // carry ON DELETE CASCADE, so the rest are removed by hand.
+            tx.execute(
+                "DELETE FROM approval_requests WHERE run_id IN (SELECT id FROM runs WHERE session_id=?1)",
+                [&key],
+            )
+            .map_err(sql_error)?;
+            tx.execute(
+                "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE session_id=?1)",
+                [&key],
+            )
+            .map_err(sql_error)?;
+            tx.execute("DELETE FROM events WHERE session_id=?1", [&key])
+                .map_err(sql_error)?;
+            tx.execute("DELETE FROM change_log WHERE session_id=?1", [&key])
+                .map_err(sql_error)?;
+            tx.execute("DELETE FROM runs WHERE session_id=?1", [&key])
+                .map_err(sql_error)?;
+            tx.execute("DELETE FROM sessions WHERE id=?1", [&key])
+                .map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
+            // Best-effort cleanup of the crash-recovery guard and stale lock
+            // file; failure here never fails the delete itself.
+            let locks = root.join("locks");
+            for suffix in ["guard", "lock"] {
+                let path = locks.join(format!("{}.{suffix}", session_id.0));
+                if std::fs::symlink_metadata(&path)
+                    .map(|meta| meta.is_file())
+                    .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| error("storage_error", "database worker failed"))?
     }
 
     /// Until recovery is available, prevent resuming an interrupted run.
@@ -1758,15 +1903,25 @@ impl SqliteStore {
         connection
             .pragma_update(None, "synchronous", "FULL")
             .map_err(sql_error)?;
-        if !created && version == 1 {
-            backup_v1(&connection, &root)?;
+        if !created && version < VERSION {
+            // One backup of the original file, then every pending migration
+            // step inside a single immediate transaction: either the database
+            // reaches the current version atomically or the original file is
+            // untouched (the `.backup` copy always remains for recovery).
+            backup_before_migration(&connection, &root, version)?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            tx.execute_batch(V2_MIGRATION).map_err(sql_error)?;
+            if version == 1 {
+                tx.execute_batch(V2_MIGRATION).map_err(sql_error)?;
+            }
+            tx.execute_batch(V3_MIGRATION).map_err(sql_error)?;
             tx.pragma_update(None, "user_version", VERSION)
                 .map_err(sql_error)?;
             tx.commit().map_err(sql_error)?;
+            // The v2-tail `check_schema` passed without `archived_at`; verify
+            // the fully migrated shape before serving traffic.
+            check_schema(&connection)?;
         }
         let mode: String = connection
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
