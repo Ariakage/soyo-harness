@@ -283,6 +283,41 @@ fn search_paging_is_bounded_and_query_changes_cannot_reuse_a_cursor() {
 }
 
 #[test]
+fn full_term_coverage_outranks_partial_boundary_matches_on_long_queries() {
+    let temp = TempDir::new().unwrap();
+    let store = store(&temp);
+    let mut original = document();
+    // Four-term query. The partial fact contains exactly three of the terms,
+    // each as a whole token (maximum boundary bonus); the complete fact
+    // contains all four terms embedded inside larger words, so none of them
+    // aligns on a token boundary (zero boundary bonus). Before the scoring
+    // fix the boundary-heavy partial match outranked full coverage.
+    original.entries[0].facts[0] = fact(
+        "fact_partial",
+        "alpha beta gamma are tokens here",
+        &original.sources[0],
+    );
+    original.entries[0].facts.push(fact(
+        "fact_complete",
+        "xalphax xbetax xgammax xdeltaq",
+        &original.sources[0],
+    ));
+    save(&store, &original);
+    let page = store
+        .search(
+            MemorySearchOptions {
+                query: "alpha beta gamma deltaq".into(),
+                ..MemorySearchOptions::default()
+            },
+            MemoryQueryLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(page.matches.len(), 2);
+    assert_eq!(page.matches[0].fact.reference.fact_id, "fact_complete");
+    assert_eq!(page.matches[1].fact.reference.fact_id, "fact_partial");
+}
+
+#[test]
 fn search_returns_a_relevant_original_text_excerpt_and_reports_partial_evidence() {
     let temp = TempDir::new().unwrap();
     let store = store(&temp);

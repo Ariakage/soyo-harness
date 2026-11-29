@@ -223,17 +223,28 @@ fn field_score(text: &str, query: &Query, exact: u32, term: u32) -> u32 {
     if matched == 0 {
         return 0;
     }
+    // Only matched terms earn the boundary bonus: an absent term can never
+    // double-count, and the bonus is capped to at most double one term's
+    // contribution so dense fields cannot multiply their score through token
+    // alignment alone.
     let boundary = query
         .terms
         .iter()
         .filter(|part| {
-            text.split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|token| token == part.as_str())
+            text.contains(part.as_str())
+                && text
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|token| token == part.as_str())
         })
         .count();
-    let base = (matched.min(3) as u32) * term + (boundary.min(3) as u32) * term;
+    let base = (matched.min(3) as u32) * term + (boundary.min(matched).min(3) as u32) * term;
+    // The coverage bonus scales with the query term count so that a complete
+    // match of a long query always outranks the maximum partial score:
+    // partial caps at 3*2*term while full coverage reaches
+    // 3*term + boundary + term*terms.len(), which is strictly greater for any
+    // query of two or more terms.
     let coverage = if matched == query.terms.len() && !query.terms.is_empty() {
-        term * 2
+        term * (query.terms.len() as u32)
     } else {
         0
     };
