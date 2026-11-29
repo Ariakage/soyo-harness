@@ -777,6 +777,18 @@ async fn sandboxed_mock_lsp_end_to_end_tools_diff_stale_and_permissions() {
     );
 
     let backend = prepare_test_sandbox_backend();
+    // The protected-path stripping assertions below are the point of this
+    // test, and they only mean something when a native backend actually
+    // enforces them. Without a pinned launcher image (SOYO_TEST_EXECUTABLE or
+    // the macOS bootstrap) the backend falls back to Host, where `prepare`
+    // fails closed on any protected path by design (D-050); a Host run would
+    // test nothing but that failure, so skip instead.
+    if backend == BackendKind::Host {
+        eprintln!(
+            "SKIP sandboxed mock LSP test: no trusted launcher image for a native sandbox backend"
+        );
+        return;
+    }
     let code_intel_cfg = CodeIntelConfig {
         workspace: ws.clone(),
         cache_dir: cache.clone(),
