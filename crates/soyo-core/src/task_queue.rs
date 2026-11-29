@@ -20,6 +20,13 @@ use uuid::Uuid;
 pub const TASK_SCHEMA_VERSION: u32 = 1;
 pub const MAX_TASK_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_TASK_RESULT_BYTES: usize = 64 * 1024;
+/// Consecutive dispatch-preparation failures after which a remote task is
+/// blocked instead of re-scanned on every claim.
+pub const MAX_REMOTE_DISPATCH_FAILURES: u32 = 3;
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
 
 /// UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) used by durable task records.
 pub fn timestamp() -> Result<String, BoundaryError> {
@@ -251,6 +258,12 @@ pub struct TaskRecord {
     /// an explicit `soyo remote apply`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_result: Option<crate::remote::RemoteTaskResult>,
+    /// Consecutive remote dispatch preparation failures (sync scan/manifest
+    /// errors on the owning side, before any worker-side execution). Once this
+    /// reaches [`MAX_REMOTE_DISPATCH_FAILURES`] the task is blocked instead of
+    /// poisoning every later claim with the same full rescan.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub remote_dispatch_failures: u32,
     pub status: TaskStatus,
     pub revision: u64,
     pub failure: Option<ErrorInfo>,
@@ -292,6 +305,7 @@ impl TaskRecord {
             subagent: None,
             remote_worker: None,
             remote_result: None,
+            remote_dispatch_failures: 0,
             status: TaskStatus::Queued,
             revision: 0,
             failure: None,

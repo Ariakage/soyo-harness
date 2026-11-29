@@ -912,6 +912,197 @@ mod tests {
         assert!(HelperClient::connect_for(&target).await.is_err());
     }
 
+    /// Boot a helper with the remote transport up and one registered worker;
+    /// returns the clients plus the pieces needed to submit tasks.
+    async fn remote_worker_harness(
+        port: u16,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::sync::Arc<HelperClient>,
+        std::sync::Arc<HelperClient>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use soyo_core::config::{self, Environment, Overrides};
+        use soyo_core::credentials::{CredentialBackend, CredentialStore, SecretRegistry};
+        use std::ffi::OsString;
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("notes.txt"), b"base\n").unwrap();
+        let config_path = dir.path().join("config.toml");
+        let data_dir = dir.path().join("data");
+        std::fs::write(&config_path, remote_worker_config(port)).unwrap();
+        let env = Environment::from_pairs([
+            ("HOME".into(), OsString::from(dir.path())),
+            (
+                "XDG_STATE_HOME".into(),
+                OsString::from(dir.path().join("state")),
+            ),
+            (
+                "XDG_DATA_HOME".into(),
+                OsString::from(dir.path().join("data-xdg")),
+            ),
+            (
+                "XDG_CACHE_HOME".into(),
+                OsString::from(dir.path().join("cache")),
+            ),
+        ]);
+        let cfg = config::load(
+            Overrides {
+                config: Some(config_path.clone()),
+                data_dir: Some(data_dir.clone()),
+                ..Default::default()
+            },
+            env,
+            &workspace,
+        )
+        .expect("fixture config must load");
+        let state_dir = cfg.state_dir.clone();
+        let target = soyo_ipc::HelperTarget::from_config(&cfg);
+        let server = HelperServer::new(HostService::with_config(cfg));
+        let handle = tokio::spawn(async move {
+            let _ = server.run().await;
+        });
+        let mut local = None;
+        for _ in 0..500 {
+            if let Ok(client) = HelperClient::connect_for(&target).await {
+                local = Some(client);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let local = local.expect("helper did not start listening locally");
+        let store = CredentialStore::open_backend(
+            CredentialBackend::File,
+            &state_dir,
+            std::sync::Arc::new(SecretRegistry::default()),
+        )
+        .unwrap();
+        let endpoint_url = format!("https://127.0.0.1:{port}");
+        let endpoint = soyo_ipc::RemoteEndpoint::parse(&endpoint_url).unwrap();
+        let issued = store.issue_remote_token(&endpoint_url, 30).await.unwrap();
+        let stream = soyo_ipc::remote::connect_remote(
+            &endpoint,
+            issued.token.expose(),
+            Some(fixture_cert().as_path()),
+        )
+        .await
+        .expect("remote worker transport");
+        let worker = HelperClient::from_stream(stream)
+            .await
+            .expect("worker handshake over https");
+        let _: serde_json::Value = worker
+            .call_typed(
+                "remote_worker_register",
+                &json!({
+                    "schema_version": 1,
+                    "worker_id": "worker-1",
+                    "arch": "aarch64",
+                    "sandbox_backends": ["seatbelt"],
+                    "version": "0.3.0"
+                }),
+            )
+            .await
+            .expect("register worker");
+        (dir, workspace, local, worker, handle)
+    }
+
+
+
+    /// SR-05: a task whose workspace persistently exceeds the sync limits is
+    /// blocked after a bounded number of claim attempts instead of rescanning
+    /// forever.
+    #[tokio::test]
+    async fn sync_constrained_task_blocks_after_bounded_claims() {
+        let _guard = serial().await;
+        let _helper_dir_env = EnvGuard::set(&[("SOYO_HELPER_DIR", "")]);
+        let port = free_tcp_port();
+        let (dir, workspace, local, worker, handle) = remote_worker_harness(port).await;
+        let _hold = dir;
+
+        let task: serde_json::Value = local
+            .call_typed("task_submit", &json!({"input": "oversized workspace task"}))
+            .await
+            .unwrap();
+        let task_id = task["task_id"].as_str().unwrap().to_owned();
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_assign",
+                &json!({"task_id": task_id, "worker_id": "worker-1"}),
+            )
+            .await
+            .unwrap();
+        // Poison the shared task workspace: one file beyond the 16 MiB
+        // per-file sync bound. Every claim must scan, fail, and count.
+        std::fs::write(
+            workspace.join("huge.bin"),
+            vec![b'x'; (16 * 1024 * 1024) + 1],
+        )
+        .unwrap();
+
+        // Claims one and two fail the task's preparation but leave it queued
+        // for a bounded retry; the claim scan itself survives (the error is
+        // per-task, so the worker sees a clean `None` once other candidates
+        // are exhausted — here there are none, and the scan error is counted,
+        // not fatal to the worker).
+        for round in 1..=2 {
+            let outcome = worker
+                .call_typed::<_, Option<serde_json::Value>>(
+                    "remote_task_claim",
+                    &json!({"worker_id": "worker-1"}),
+                )
+                .await;
+            match outcome {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("round {round}: unsyncable task must not dispatch"),
+                Err(err) => {
+                    panic!("round {round}: non-terminal failure must not abort the claim: {err:?}")
+                }
+            }
+            let record: serde_json::Value = local
+                .call_typed("task_status", &json!({"task_id": task_id}))
+                .await
+                .unwrap();
+            assert_eq!(record["status"], "queued", "round {round}: {record}");
+        }
+        // The third consecutive failure transitions the task to blocked and
+        // surfaces the terminal error once.
+        let err = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-1"}),
+            )
+            .await
+            .expect_err("terminal sync failure must surface");
+        assert_eq!(err.code, "remote_sync_limit", "{}", err.message);
+        let record: serde_json::Value = local
+            .call_typed("task_status", &json!({"task_id": task_id}))
+            .await
+            .unwrap();
+        assert_eq!(record["status"], "blocked", "{record}");
+        assert!(
+            record["failure"]
+                .as_str()
+                .unwrap()
+                .contains("remote_sync_limit"),
+            "{record}"
+        );
+        // A blocked task is never scanned again: the next claim is a clean miss.
+        let none: Option<serde_json::Value> = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-1"}),
+            )
+            .await
+            .unwrap();
+        assert!(none.is_none());
+
+        local.shutdown_daemon().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
+
     /// Process-global env vars must be restored on drop so other tests in the
     /// same process never observe a leaked configuration.
     struct EnvGuard(Vec<(String, Option<std::ffi::OsString>)>);

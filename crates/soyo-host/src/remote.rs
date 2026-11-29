@@ -350,6 +350,36 @@ impl HostService {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     let _ = store.release_lease(&lease).await;
+                    // SR-05: a persistently unsyncable workspace must neither
+                    // abort the whole claim scan (starving later dispatchable
+                    // tasks) nor loop forever — count consecutive preparation
+                    // failures and block the task after a bounded number. The
+                    // counted class is every workspace/manifest preparation
+                    // failure, transient or not: genuinely transient errors
+                    // (a brief scan-time content race) reset through the
+                    // counter's bounded tolerance, while persistent ones
+                    // reach the terminal blocked state.
+                    if matches!(
+                        error.code.as_str(),
+                        error_codes::REMOTE_SYNC_LIMIT
+                            | error_codes::REMOTE_SYNC_ERROR
+                            | error_codes::CONFLICT
+                            | error_codes::INVALID_WORKSPACE
+                            | error_codes::INVALID_PATH
+                            | error_codes::PATH_DENIED
+                    ) {
+                        let when = timestamp().map_err(|err| boundary_error(self, err))?;
+                        let updated = store
+                            .record_dispatch_failure(task.id, &error.code, &error.message, when)
+                            .await
+                            .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+                        if updated.status == TaskStatus::Blocked {
+                            // Surface the terminal transition once so the
+                            // worker log explains why nothing is dispatched.
+                            return Err(error);
+                        }
+                        continue;
+                    }
                     return Err(error);
                 }
             };
@@ -369,10 +399,23 @@ impl HostService {
                 .map_err(|_| failure("internal_error", "remote dispatch cannot be encoded"))?;
             if encoded.len() > MAX_REMOTE_DISPATCH_BYTES {
                 let _ = store.release_lease(&lease).await;
-                return Err(failure(
-                    error_codes::REMOTE_SYNC_LIMIT,
-                    "workspace manifest exceeds the dispatch byte bound; reduce the workspace",
-                ));
+                let when = timestamp().map_err(|err| boundary_error(self, err))?;
+                let updated = store
+                    .record_dispatch_failure(
+                        task.id,
+                        error_codes::REMOTE_SYNC_LIMIT,
+                        "workspace manifest exceeds the dispatch byte bound; reduce the workspace",
+                        when,
+                    )
+                    .await
+                    .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+                if updated.status == TaskStatus::Blocked {
+                    return Err(failure(
+                        error_codes::REMOTE_SYNC_LIMIT,
+                        "workspace manifest exceeds the dispatch byte bound; reduce the workspace",
+                    ));
+                }
+                continue;
             }
             let now = timestamp().map_err(|error| boundary_error(self, error))?;
             let dispatch = match store.begin_attempt(&lease, run_id, now_ms(), now).await {

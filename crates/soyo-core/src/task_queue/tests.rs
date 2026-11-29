@@ -1041,5 +1041,62 @@ async fn schema_v1_databases_migrate_and_keep_default_ttl_behavior() {
     assert_eq!(reloaded.ttl_ms, 30_000);
 }
 
+#[tokio::test]
+async fn dispatch_failure_counter_blocks_after_bounded_attempts() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let task = store.create(record()).await.unwrap();
+    for expected in 1..super::MAX_REMOTE_DISPATCH_FAILURES {
+        let updated = store
+            .record_dispatch_failure(
+                task.id,
+                "remote_sync_limit",
+                "workspace exceeds the sync bound",
+                "2026-11-29T00:00:00Z".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.remote_dispatch_failures, expected);
+        assert_eq!(updated.status, TaskStatus::Queued);
+    }
+    let blocked = store
+        .record_dispatch_failure(
+            task.id,
+            "remote_sync_limit",
+            "workspace exceeds the sync bound",
+            "2026-11-29T00:01:00Z".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status, TaskStatus::Blocked);
+    let failure = blocked.failure.expect("blocked task carries its failure");
+    assert_eq!(failure.code, "remote_sync_limit");
+    assert!(failure.message.contains("3 times"));
+}
 
+#[tokio::test]
+async fn successful_attempt_start_resets_dispatch_failure_counter() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let task = store.create(record()).await.unwrap();
+    store
+        .record_dispatch_failure(
+            task.id,
+            "remote_sync_limit",
+            "transient scan error",
+            "2026-11-29T00:00:00Z".into(),
+        )
+        .await
+        .unwrap();
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(60_000))
+        .await
+        .unwrap();
+    store
+        .begin_attempt(&lease, RunId::new(), 1_000, "2026-11-29T00:01:00Z".into())
+        .await
+        .unwrap();
+    let reloaded = store.load(task.id).await.unwrap();
+    assert_eq!(reloaded.remote_dispatch_failures, 0);
+}
 

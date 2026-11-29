@@ -645,8 +645,11 @@ impl TaskStore {
                 .saturating_add(1);
             record.status = TaskStatus::Running;
             record.last_run_id = Some(run_id);
-            // A new attempt supersedes any previously held remote result.
+            // A new attempt supersedes any previously held remote result, and
+            // the workspace was packaged successfully — the consecutive
+            // dispatch-preparation failure count restarts.
             record.remote_result = None;
+            record.remote_dispatch_failures = 0;
             record.updated_at = now;
             record.revision = record.revision.saturating_add(1);
             record.validate()?;
@@ -746,6 +749,67 @@ impl TaskStore {
                 ));
             }
             record.remote_worker = worker_id;
+            record.updated_at = now;
+            record.revision = record.revision.saturating_add(1);
+            record.validate()?;
+            write_connection(&transaction, &record, &secrets, None)?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(record)
+        })
+        .await
+        .map_err(|_| storage("task_storage", "Task storage worker failed"))?
+    }
+
+    /// Highest-attempt dispatch row for a task, for cross-checking the
+
+    /// Record one remote dispatch-preparation failure (the owning side could
+    /// not scan or package the workspace). After
+    /// [`MAX_REMOTE_DISPATCH_FAILURES`] consecutive failures the task is
+    /// blocked with the failure recorded, so a permanently unsyncable
+    /// workspace stops poisoning every later claim. Any successful attempt
+    /// start resets the counter (`begin_attempt`).
+    pub async fn record_dispatch_failure(
+        &self,
+        task_id: TaskId,
+        code: &str,
+        message: &str,
+        now: String,
+    ) -> Result<TaskRecord, BoundaryError> {
+        if code.is_empty() || code.len() > 128 {
+            return Err(storage("invalid_task", "failure code is invalid"));
+        }
+        let mut detail = message.chars().take(512).collect::<String>();
+        while !detail.is_char_boundary(detail.len()) {
+            detail.pop();
+        }
+        let code = code.to_owned();
+        let connection = self.connection.clone();
+        let secrets = self.secrets.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection
+                .lock()
+                .map_err(|_| storage("task_storage", "Task database lock poisoned"))?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql_error)?;
+            let mut record = load_connection(&transaction, task_id)?;
+            if record.status != TaskStatus::Queued {
+                // The task moved on concurrently (cancelled, paused, claimed by
+                // a recovered lease); the failure count is only meaningful
+                // while it still waits for dispatch.
+                return Ok(record);
+            }
+            record.remote_dispatch_failures = record.remote_dispatch_failures.saturating_add(1);
+            if record.remote_dispatch_failures >= super::MAX_REMOTE_DISPATCH_FAILURES {
+                record.status = TaskStatus::Blocked;
+                record.failure = Some(ErrorInfo {
+                    code: code.clone(),
+                    message: format!(
+                        "remote dispatch preparation failed {} times in a row; last error: {detail}",
+                        record.remote_dispatch_failures
+                    ),
+                });
+            }
             record.updated_at = now;
             record.revision = record.revision.saturating_add(1);
             record.validate()?;
@@ -1237,6 +1301,7 @@ impl TaskStore {
                 record.failure = None;
                 record.last_run_id = None;
                 record.remote_result = None;
+                record.remote_dispatch_failures = 0;
             } else {
                 record.status = TaskStatus::Blocked;
             }
