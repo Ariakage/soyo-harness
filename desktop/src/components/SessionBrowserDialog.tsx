@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronLeft, ChevronRight, Folder, History, X } from "lucide-react";
+import { AlertTriangle, ArchiveRestore, ChevronLeft, ChevronRight, Folder, History, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { commands, type SessionItemDto_Serialize } from "../bindings";
 import { getMessages } from "../lib/i18n";
@@ -28,6 +28,7 @@ function projectName(workspace: string, fallback: string): string {
 }
 
 type SessionStatusFilter = "all" | "active" | "completed" | "failed";
+type SessionVisibilityFilter = "active" | "archived" | "all";
 
 export function SessionBrowserDialog({
   open,
@@ -46,13 +47,19 @@ export function SessionBrowserDialog({
   const [loading, setLoading] = useState(false);
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
+  const [visibilityFilter, setVisibilityFilter] =
+    useState<SessionVisibilityFilter>("active");
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const unarchiveSession = useAppStore((s) => s.unarchiveSession);
 
+  // `visibilityFilter` drives both the RPC (`include_archived` widens the
+  // page to active+archived rows) and the client-side narrowing below.
   useEffect(() => {
     if (!open) return;
     let mounted = true;
     setLoading(true);
     commands
-      .listSessions(page)
+      .listSessions(page, visibilityFilter === "active" ? null : true)
       .then((res) => {
         if (mounted && res.status === "ok") {
           setItems(res.data.items);
@@ -69,7 +76,7 @@ export function SessionBrowserDialog({
     return () => {
       mounted = false;
     };
-  }, [open, page, activeSessionId]);
+  }, [open, page, activeSessionId, visibilityFilter]);
 
   if (!open) {
     return null;
@@ -87,6 +94,20 @@ export function SessionBrowserDialog({
     }
   };
 
+  const handleRestore = async (id: string) => {
+    setRestoringId(id);
+    try {
+      const ok = await unarchiveSession(id);
+      if (ok) {
+        // Drop the restored row locally; the next page load picks it up as
+        // active again.
+        setItems((prev) => prev.filter((item) => item.id !== id));
+      }
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
   const projects = Array.from(
     new Set(
       items.map((item) =>
@@ -100,6 +121,9 @@ export function SessionBrowserDialog({
     if (projectFilter !== "all" && proj !== projectFilter) {
       return false;
     }
+    const isArchived = item.archived_at != null;
+    if (visibilityFilter === "active" && isArchived) return false;
+    if (visibilityFilter === "archived" && !isArchived) return false;
     if (statusFilter === "all") return true;
     const raw = (item.last_status ?? "").toLowerCase();
     if (statusFilter === "active") {
@@ -199,6 +223,26 @@ export function SessionBrowserDialog({
             {t.extra.statusFailed}
           </option>
         </select>
+
+        <select
+          aria-label={t.a11y.visibilityFilter}
+          value={visibilityFilter}
+          onChange={(e) => {
+            setVisibilityFilter(e.target.value as SessionVisibilityFilter);
+            setPage(1);
+          }}
+          className="soyo-select px-2.5 py-1 text-[11px]"
+        >
+          <option value="active" className="bg-[var(--surface-overlay)]">
+            {t.sessionBrowser.visibilityActive}
+          </option>
+          <option value="archived" className="bg-[var(--surface-overlay)]">
+            {t.sessionBrowser.visibilityArchived}
+          </option>
+          <option value="all" className="bg-[var(--surface-overlay)]">
+            {t.sessionBrowser.filterAllVisibility}
+          </option>
+        </select>
       </div>
 
       {configChangeSessionId && (
@@ -240,7 +284,9 @@ export function SessionBrowserDialog({
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--text-tertiary)]">
-              {t.sessionBrowser.emptyPage}
+              {visibilityFilter === "archived"
+                ? t.sessionBrowser.emptyArchivedPage
+                : t.sessionBrowser.emptyPage}
             </div>
           ) : (
             <div className="space-y-3">
@@ -257,6 +303,7 @@ export function SessionBrowserDialog({
                     {groupItems.map((item) => {
                       const isCurrent = item.id === activeSessionId;
                       const isSelected = item.id === selectedItem?.id;
+                      const isArchived = item.archived_at != null;
                       const modeStyle = WORK_MODE_STYLES[item.work_mode];
                       return (
                         <li
@@ -281,6 +328,9 @@ export function SessionBrowserDialog({
                               {isCurrent && (
                                 <Pill tone="accent">{t.sessionBrowser.active}</Pill>
                               )}
+                              {isArchived && (
+                                <Pill tone="neutral">{t.sessionBrowser.archivedBadge}</Pill>
+                              )}
                             </div>
                             <div className="truncate text-[11px] text-[var(--text-tertiary)]">
                               {item.profile}
@@ -288,17 +338,44 @@ export function SessionBrowserDialog({
                             </div>
                           </div>
 
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={runActive}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleResume(item.id, false);
-                            }}
-                          >
-                            {isCurrent ? t.sessionBrowser.current : t.sessionBrowser.resume}
-                          </Button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isArchived ? (
+                              // Archived rows restore instead of resuming: an
+                              // archived session never re-enters the active
+                              // list implicitly — restore is the explicit path
+                              // back (matches the archive contract in
+                              // docs/storage.md).
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={restoringId !== null}
+                                title={t.sessionBrowser.restoreBtn}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRestore(item.id);
+                                }}
+                              >
+                                {restoringId === item.id ? (
+                                  <SquaresLoader size={10} />
+                                ) : (
+                                  <ArchiveRestore className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                )}
+                                {t.sessionBrowser.restoreBtn}
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={runActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleResume(item.id, false);
+                                }}
+                              >
+                                {isCurrent ? t.sessionBrowser.current : t.sessionBrowser.resume}
+                              </Button>
+                            )}
+                          </div>
                         </li>
                       );
                     })}

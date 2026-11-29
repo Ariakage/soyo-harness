@@ -122,6 +122,9 @@ export interface AppState {
   refreshBootstrap: () => Promise<void>;
   syncRunState: () => Promise<void>;
   refreshSessions: (page?: number) => Promise<void>;
+  archiveSession: (sessionId: string) => Promise<boolean>;
+  unarchiveSession: (sessionId: string) => Promise<boolean>;
+  deleteSession: (sessionId: string) => Promise<boolean>;
   startNewSession: () => Promise<void>;
   stageAttachments: (paths: string[]) => Promise<boolean>;
   stagePastedAttachments: (items: PastedAttachmentItem[]) => Promise<boolean>;
@@ -691,7 +694,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           const [bootRes, listRes] = await Promise.all([
             commands.getBootstrapState(),
-            commands.listSessions(1),
+            commands.listSessions(1, null),
           ]);
           if (bootRes.status === "ok") {
             get().applyBootstrap(bootRes.data);
@@ -792,7 +795,7 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const [bootRes, listRes, nameRes, prefsRes] = await Promise.all([
           commands.getBootstrapState(),
-          commands.listSessions(1),
+          commands.listSessions(1, null),
           commands.getUserName(),
           commands.getDesktopPrefs(),
         ]);
@@ -860,7 +863,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     refreshSessions: async (page = 1) => {
       try {
-        const res = await commands.listSessions(page);
+        const res = await commands.listSessions(page, null);
         if (res.status === "ok") {
           set({ recentSessions: res.data.items });
         }
@@ -869,6 +872,50 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    archiveSession: async (sessionId) => {
+      try {
+        const res = await commands.archiveSession(sessionId);
+        if (res.status === "ok") {
+          await get().refreshSessions(1);
+          return true;
+        }
+        set({ error: res.error });
+        return false;
+      } catch (err) {
+        reportError(normalizeError(err));
+        return false;
+      }
+    },
+
+    unarchiveSession: async (sessionId) => {
+      try {
+        const res = await commands.unarchiveSession(sessionId);
+        if (res.status === "ok") {
+          await get().refreshSessions(1);
+          return true;
+        }
+        set({ error: res.error });
+        return false;
+      } catch (err) {
+        reportError(normalizeError(err));
+        return false;
+      }
+    },
+
+    deleteSession: async (sessionId) => {
+      try {
+        const res = await commands.deleteSession(sessionId);
+        if (res.status === "ok") {
+          await get().refreshSessions(1);
+          return true;
+        }
+        set({ error: res.error });
+        return false;
+      } catch (err) {
+        reportError(normalizeError(err));
+        return false;
+      }
+    },
 
     startNewSession: async () => {
       // Lazy creation: the session only exists host-side once the first

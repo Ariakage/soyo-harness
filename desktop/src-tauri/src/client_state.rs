@@ -158,8 +158,27 @@ impl DesktopState {
     pub async fn list_sessions_page(
         &self,
         page: Option<u32>,
+        include_archived: bool,
     ) -> Result<SessionPageDto, DesktopError> {
-        self.call_rpc("list_sessions_page", &json!({ "page": page }))
+        self.call_rpc(
+            "list_sessions_page",
+            &json!({ "page": page, "include_archived": include_archived }),
+        )
+        .await
+    }
+
+    pub async fn archive_session(&self, session_id: &str) -> Result<(), DesktopError> {
+        self.call_rpc("archive_session", &json!({ "session_id": session_id }))
+            .await
+    }
+
+    pub async fn unarchive_session(&self, session_id: &str) -> Result<(), DesktopError> {
+        self.call_rpc("unarchive_session", &json!({ "session_id": session_id }))
+            .await
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), DesktopError> {
+        self.call_rpc("delete_session", &json!({ "session_id": session_id }))
             .await
     }
 

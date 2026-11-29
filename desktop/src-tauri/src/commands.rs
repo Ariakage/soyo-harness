@@ -16,8 +16,38 @@ use tauri::{State, ipc::Channel};
 pub async fn list_sessions(
     state: State<'_, DesktopState>,
     page: Option<u32>,
+    include_archived: Option<bool>,
 ) -> Result<SessionPageDto, DesktopError> {
-    state.list_sessions_page(page).await
+    state
+        .list_sessions_page(page, include_archived.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn archive_session(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<(), DesktopError> {
+    state.archive_session(&session_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn unarchive_session(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<(), DesktopError> {
+    state.unarchive_session(&session_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_session(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<(), DesktopError> {
+    state.delete_session(&session_id).await
 }
 
 #[tauri::command]

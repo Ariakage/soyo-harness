@@ -4,7 +4,7 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	listSessions: (page: number | null) => typedError<SessionPageDto_Serialize, DesktopError>(__TAURI_INVOKE("list_sessions", { page })),
+	listSessions: (page: number | null, includeArchived: boolean | null) => typedError<SessionPageDto_Serialize, DesktopError>(__TAURI_INVOKE("list_sessions", { page, includeArchived })),
 	getBootstrapState: () => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("get_bootstrap_state")),
 	newSession: () => typedError<ActiveSessionDto_Serialize, DesktopError>(__TAURI_INVOKE("new_session")),
 	submitPrompt: (prompt: string, attachments: AttachmentTokenDto[], sessionId: string | null, onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("submit_prompt", { prompt, attachments, sessionId, onEvent })),
@@ -19,6 +19,9 @@ export const commands = {
 	setWorkMode: (mode: WorkModeDto) => typedError<ModeStateDto_Serialize, DesktopError>(__TAURI_INVOKE("set_work_mode", { mode })),
 	setPermissionMode: (permissions: PermissionModeDto) => typedError<PermissionModeDto, DesktopError>(__TAURI_INVOKE("set_permission_mode", { permissions })),
 	resumeSession: (sessionId: string, acceptConfigChange: boolean) => typedError<ResumeSessionResultDto_Serialize, DesktopError>(__TAURI_INVOKE("resume_session", { sessionId, acceptConfigChange })),
+	archiveSession: (sessionId: string) => typedError<null, DesktopError>(__TAURI_INVOKE("archive_session", { sessionId })),
+	unarchiveSession: (sessionId: string) => typedError<null, DesktopError>(__TAURI_INVOKE("unarchive_session", { sessionId })),
+	deleteSession: (sessionId: string) => typedError<null, DesktopError>(__TAURI_INVOKE("delete_session", { sessionId })),
 	setWorkspace: (path: string) => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("set_workspace", { path })),
 	selectProfile: (profile: string) => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("select_profile", { profile })),
 	setThinkingEffort: (effort: string | null) => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("set_thinking_effort", { effort })),
@@ -1137,6 +1140,12 @@ export type SessionItemDto_Deserialize = {
 	title?: string | null,
 	updated_at: number,
 	last_status?: string | null,
+	/**
+	 *  Unix timestamp of archiving; absent for active sessions. Archived
+	 *  sessions stay readable, resumable and restorable — archiving is
+	 *  reversible metadata, never deletion.
+	 */
+	archived_at?: number | null,
 };
 
 /**  Paginated session metadata returned by `list_sessions`. */
@@ -1148,6 +1157,12 @@ export type SessionItemDto_Serialize = {
 	title: string | null,
 	updated_at: number,
 	last_status: string | null,
+	/**
+	 *  Unix timestamp of archiving; absent for active sessions. Archived
+	 *  sessions stay readable, resumable and restorable — archiving is
+	 *  reversible metadata, never deletion.
+	 */
+	archived_at?: number,
 };
 
 export type SessionPageDto = SessionPageDto_Serialize | SessionPageDto_Deserialize;

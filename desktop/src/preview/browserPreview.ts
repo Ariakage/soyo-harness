@@ -13,6 +13,7 @@ import type {
   ModuleStatusDto_Serialize,
   PermissionModeDto,
   SandboxBackendDto,
+  SessionItemDto_Serialize,
   SessionPageDto_Serialize,
   StagedAttachmentDto,
   WorkModeDto,
@@ -632,6 +633,16 @@ export function installBrowserPreviewMock(): boolean {
         updated_at: BASE_TIMESTAMP - 18000,
         last_status: "completed",
       },
+      {
+        id: "01930000-0000-7000-8000-000000000012",
+        workspace: "/workspace/ai-gateway",
+        work_mode: "plan",
+        profile: "anthropic-official",
+        title: "调研沙箱隔离方案 (已归档)",
+        updated_at: BASE_TIMESTAMP - 86400,
+        last_status: "completed",
+        archived_at: BASE_TIMESTAMP - 3600,
+      },
     ],
   };
 
@@ -829,8 +840,14 @@ export function installBrowserPreviewMock(): boolean {
   mockIPC((cmd, args) => {
     switch (cmd) {
       case "list_sessions": {
-        const page = (args as { page?: number } | undefined)?.page ?? 1;
-        const createdItems = [...createdSessions.values()].map((session) => ({
+        const payload = args as
+          | { page?: number; includeArchived?: boolean | null }
+          | undefined;
+        const page = payload?.page ?? 1;
+        const includeArchived = payload?.includeArchived === true;
+        const createdItems: SessionItemDto_Serialize[] = [
+          ...createdSessions.values(),
+        ].map((session) => ({
           id: session.id,
           workspace: session.workspace,
           work_mode: session.work_mode,
@@ -839,11 +856,38 @@ export function installBrowserPreviewMock(): boolean {
           updated_at: Math.floor(Date.now() / 1000),
           last_status: "completed",
         }));
+        const all: SessionItemDto_Serialize[] = [
+          ...createdItems,
+          ...samplePage.items,
+        ];
         return {
           ...samplePage,
-          items: [...createdItems, ...samplePage.items],
+          items: includeArchived
+            ? all
+            : all.filter((item) => item.archived_at == null),
           page: page ?? 1,
         };
+      }
+      case "archive_session":
+      case "unarchive_session": {
+        const payload = args as { sessionId?: string } | undefined;
+        const stamped = BASE_TIMESTAMP;
+        samplePage.items = samplePage.items.map((item) =>
+          item.id === payload?.sessionId
+            ? {
+                ...item,
+                archived_at: cmd === "archive_session" ? stamped : undefined,
+              }
+            : item
+        );
+        return null;
+      }
+      case "delete_session": {
+        const payload = args as { sessionId?: string } | undefined;
+        samplePage.items = samplePage.items.filter(
+          (item) => item.id !== payload?.sessionId
+        );
+        return null;
       }
       case "get_bootstrap_state":
         return currentBootstrapState();

@@ -315,6 +315,27 @@ export interface UiMessages {
     prev: string;
     next: string;
     workspaceFallback: string;
+    filterAllVisibility: string;
+    visibilityActive: string;
+    visibilityArchived: string;
+    archivedBadge: string;
+    restoreBtn: string;
+    emptyArchivedPage: string;
+  };
+  sessionMenu: {
+    ariaLabel: string;
+    archive: string;
+    restore: string;
+    export: string;
+    delete: string;
+    cancel: string;
+    activeDisabledHint: string;
+    deleteConfirmTitle: string;
+    deleteConfirmBody: string;
+    deleteConfirmWarning: string;
+    deleteConfirmButton: string;
+    deleting: string;
+    deleteFailed: string;
   };
   mcpDialog: {
     title: string;
@@ -726,6 +747,7 @@ export interface UiMessages {
     exportPathInput: string;
     workspaceFilter: string;
     statusFilter: string;
+    visibilityFilter: string;
     copyMessage: string;
     sidebarNav: string;
     removeToolChip: (name: string) => string;
@@ -1085,6 +1107,28 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       prev: "Prev",
       next: "Next",
       workspaceFallback: "workspace",
+      filterAllVisibility: "Active & archived",
+      visibilityActive: "Active",
+      visibilityArchived: "Archived",
+      archivedBadge: "archived",
+      restoreBtn: "Restore",
+      emptyArchivedPage: "No archived sessions.",
+    },
+    sessionMenu: {
+      ariaLabel: "Session actions",
+      archive: "Archive",
+      restore: "Restore",
+      export: "Export",
+      delete: "Delete",
+      cancel: "Cancel",
+      activeDisabledHint: "The active session cannot be archived or deleted",
+      deleteConfirmTitle: "Delete session?",
+      deleteConfirmBody:
+        "This permanently deletes the session, its messages, runs and history from this device.",
+      deleteConfirmWarning: "This cannot be undone.",
+      deleteConfirmButton: "Delete permanently",
+      deleting: "Deleting…",
+      deleteFailed: "Delete failed; the session may be in use.",
     },
     mcpDialog: {
       title: "MCP Servers & Credentials (Redacted Metadata Only)",
@@ -1528,6 +1572,7 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       exportPathInput: "Export target path",
       workspaceFilter: "Filter sessions by project",
       statusFilter: "Filter sessions by status",
+      visibilityFilter: "Filter sessions by archive state",
       copyMessage: "Copy",
       sidebarNav: "Primary navigation",
       removeToolChip: (name) => `Disable ${name}`,
@@ -1882,6 +1927,27 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       prev: "上一页",
       next: "下一页",
       workspaceFallback: "工作区",
+      filterAllVisibility: "活动与已存档",
+      visibilityActive: "活动",
+      visibilityArchived: "已存档",
+      archivedBadge: "已存档",
+      restoreBtn: "恢复",
+      emptyArchivedPage: "没有已存档的会话。",
+    },
+    sessionMenu: {
+      ariaLabel: "会话操作",
+      archive: "存档",
+      restore: "恢复",
+      export: "导出",
+      delete: "删除",
+      cancel: "取消",
+      activeDisabledHint: "当前活动会话不能存档或删除",
+      deleteConfirmTitle: "删除会话？",
+      deleteConfirmBody: "这将从本设备永久删除该会话及其消息、运行记录与历史。",
+      deleteConfirmWarning: "此操作无法撤销。",
+      deleteConfirmButton: "永久删除",
+      deleting: "正在删除…",
+      deleteFailed: "删除失败，会话可能正在使用中。",
     },
     mcpDialog: {
       title: "MCP 服务器与凭据（仅脱敏元数据）",
@@ -2315,6 +2381,7 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       exportPathInput: "导出目标路径",
       workspaceFilter: "按项目筛选会话",
       statusFilter: "按状态筛选会话",
+      visibilityFilter: "按存档状态筛选会话",
       copyMessage: "复制",
       sidebarNav: "主导航",
       removeToolChip: (name) => `停用 ${name}`,
@@ -2669,6 +2736,27 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       prev: "上一頁",
       next: "下一頁",
       workspaceFallback: "工作區",
+      filterAllVisibility: "使用中的與已封存",
+      visibilityActive: "使用中",
+      visibilityArchived: "已封存",
+      archivedBadge: "已封存",
+      restoreBtn: "還原",
+      emptyArchivedPage: "沒有已封存的工作階段。",
+    },
+    sessionMenu: {
+      ariaLabel: "工作階段操作",
+      archive: "封存",
+      restore: "還原",
+      export: "匯出",
+      delete: "刪除",
+      cancel: "取消",
+      activeDisabledHint: "使用中的工作階段無法封存或刪除",
+      deleteConfirmTitle: "刪除工作階段？",
+      deleteConfirmBody: "這會從此裝置永久刪除該工作階段及其訊息、執行記錄與歷史。",
+      deleteConfirmWarning: "此操作無法復原。",
+      deleteConfirmButton: "永久刪除",
+      deleting: "正在刪除…",
+      deleteFailed: "刪除失敗，工作階段可能正在使用中。",
     },
     mcpDialog: {
       title: "MCP 伺服器與憑證（僅去識別化中繼資料）",
@@ -3102,6 +3190,7 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       exportPathInput: "匯出目標路徑",
       workspaceFilter: "依專案篩選工作階段",
       statusFilter: "依狀態篩選工作階段",
+      visibilityFilter: "依封存狀態篩選工作階段",
       copyMessage: "複製",
       sidebarNav: "主導覽",
       removeToolChip: (name) => `停用 ${name}`,

@@ -54,6 +54,14 @@ import { ExportDialog } from "./components/ExportDialog";
 import { LanguageDialog } from "./components/LanguageDialog";
 import { MarkdownRenderer } from "./components/MarkdownRenderer";
 import { GoalsDialog } from "./components/GoalsDialog";
+import {
+  DeleteSessionDialog,
+  type DeleteSessionTarget,
+} from "./components/DeleteSessionDialog";
+import {
+  SessionContextMenu,
+  type SessionContextMenuState,
+} from "./components/SessionContextMenu";
 import { SessionBrowserDialog } from "./components/SessionBrowserDialog";
 import { WorkspacePickerDialog } from "./components/WorkspacePickerDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
@@ -224,6 +232,9 @@ export function App() {
   const setInspectorOpenPref = useAppStore((s) => s.setInspectorOpenPref);
   const reconnectHelper = useAppStore((s) => s.reconnectHelper);
   const clearError = useAppStore((s) => s.clearError);
+  const archiveSession = useAppStore((s) => s.archiveSession);
+  const unarchiveSession = useAppStore((s) => s.unarchiveSession);
+  const deleteSession = useAppStore((s) => s.deleteSession);
   const t = getMessages(locale);
   const userName = useAppStore((s) => s.userName);
   const nickname = useAppStore((s) => s.nickname);
@@ -259,6 +270,9 @@ export function App() {
   const [exportOpen, setExportOpen] = useState(false);
   // When set, the export dialog targets this session instead of the active
   // one (context-menu export of a recents entry).
+  const [exportTargetId, setExportTargetId] = useState<string | null>(null);
+  const [sessionMenu, setSessionMenu] = useState<SessionContextMenuState | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteSessionTarget | null>(null);
   const [searchOverlayOpen, setSearchOverlayOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [browserPaneOpen, setBrowserPaneOpen] = useState(false);
@@ -1158,6 +1172,17 @@ export function App() {
                             onClick={() => {
                               setForceHome(false);
                               void resumeSession(item.id, false);
+                            }}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              setSessionMenu({
+                                sessionId: item.id,
+                                title:
+                                  item.title ?? t.sidebar.untitledSession,
+                                archived: item.archived_at != null,
+                                x: event.clientX,
+                                y: event.clientY,
+                              });
                             }}
                             className={`flex w-full flex-col gap-0.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left transition-colors disabled:opacity-50 ${
                               isCurrent
@@ -2072,10 +2097,37 @@ export function App() {
         onSelectPermission={setPermissionMode}
       />
       <ExportDialog
+        key={exportTargetId ?? "active"}
         open={exportOpen}
-        sessionId={sessionId}
+        sessionId={exportTargetId ?? sessionId}
         workspace={bootstrap?.workspace ?? ""}
-        onClose={() => setExportOpen(false)}
+        onClose={() => {
+          setExportOpen(false);
+          setExportTargetId(null);
+        }}
+      />
+      <SessionContextMenu
+        menu={sessionMenu}
+        isActiveSession={sessionMenu?.sessionId === sessionId}
+        onClose={() => setSessionMenu(null)}
+        onArchive={(id) => void archiveSession(id)}
+        onRestore={(id) => void unarchiveSession(id)}
+        onExport={(id) => {
+          setExportTargetId(id);
+          setExportOpen(true);
+        }}
+        onDelete={(target) => setDeleteTarget(target)}
+      />
+      <DeleteSessionDialog
+        target={deleteTarget}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async (id) => {
+          const ok = await deleteSession(id);
+          if (ok) {
+            setDeleteTarget(null);
+          }
+          return ok;
+        }}
       />
       <LanguageDialog
         open={languageOpen}
