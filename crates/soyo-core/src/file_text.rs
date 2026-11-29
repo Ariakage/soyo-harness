@@ -116,7 +116,8 @@ pub fn extract(
     };
     let _ = fs::remove_file(&staged);
     let extracted = bound(extracted, ctx.settings.max_text_bytes);
-    write_cache(&object_dir, &key, &extracted, ctx.settings.cache_max_bytes)?;
+    write_cache(&object_dir, &key, &extracted)?;
+    prune_cache(&root, ctx.settings.cache_max_bytes);
     Ok(envelope(
         reference,
         &media.filename,
@@ -775,14 +776,9 @@ fn split_header(raw: &[u8]) -> Option<(&str, &[u8])> {
 }
 
 /// Atomic `O_NOFOLLOW` temp+rename cache write under a private 0700 directory.
-/// The aggregate byte bound is enforced best-effort by pruning oldest entries
-/// in the artifact's own directory before the rename lands.
-fn write_cache(
-    object_dir: &Path,
-    key: &str,
-    extracted: &Extracted,
-    _cache_max_bytes: u64,
-) -> Result<(), BoundaryError> {
+/// The aggregate byte bound is enforced separately by `prune_cache` once the
+/// rename has landed, so eviction never races the commit of the new entry.
+fn write_cache(object_dir: &Path, key: &str, extracted: &Extracted) -> Result<(), BoundaryError> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -806,6 +802,63 @@ fn write_cache(
     }
     fs::rename(&temp, object_dir.join(key))
         .map_err(|_| failure("file_text_io", "file_text cache cannot be committed"))
+}
+
+/// Committed cache payload filenames, per converter and format version.
+/// Anything else inside an object directory (staging leftovers, temp files
+/// mid-rename) is excluded from both accounting and eviction.
+fn is_cache_entry(name: &str) -> bool {
+    (name.starts_with("builtin@") || name.starts_with("markitdown@")) && name.ends_with(".txt")
+}
+
+/// Best-effort aggregate eviction: when the total size of committed cache
+/// entries under the `file_text/` root exceeds `cache_max_bytes`, delete the
+/// oldest entries by modification time until the remainder fits. Files being
+/// written or scanned concurrently are skipped or re-counted rather than
+/// treated as errors — eviction failure never fails the extraction itself,
+/// and worst case the bound is enforced on a later write.
+fn prune_cache(root: &Path, cache_max_bytes: u64) {
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+    let Ok(objects) = fs::read_dir(root) else {
+        return;
+    };
+    for object in objects.flatten() {
+        let object_path = object.path();
+        if !object_path.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&object_path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            if !is_cache_entry(&file.file_name().to_string_lossy()) {
+                continue;
+            }
+            let Ok(metadata) = file.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            total = total.saturating_add(metadata.len());
+            entries.push((file.path(), metadata.len(), modified));
+        }
+    }
+    if total <= cache_max_bytes {
+        return;
+    }
+    // Oldest first; ties fall back to the path for a stable, explainable order.
+    entries.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    for (path, len, _) in entries {
+        if total <= cache_max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
 }
 
 fn failure(code: &str, message: impl Into<String>) -> BoundaryError {
@@ -949,6 +1002,93 @@ mod tests {
         // The second call must come from the committed cache entry.
         let second = extract(&store, session, &first.reference, &context).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn cache_evicts_oldest_entries_beyond_the_aggregate_cap() {
+        let (root, store) = store();
+        let session = SessionId::new();
+        let cache_root = root.path().join("cache").join("file_text");
+
+        // Two artifacts whose committed cache payloads each sit just under
+        // half the cap: both fit individually, together they overflow.
+        let body_a = format!("BT ({}) Tj ET", "a".repeat(100));
+        let body_b = format!("BT ({}) Tj ET", "b".repeat(100));
+        let artifact_a = store
+            .put_file(session, "application/pdf", "a.pdf", &pdf(&body_a))
+            .unwrap();
+        let artifact_b = store
+            .put_file(session, "application/pdf", "b.pdf", &pdf(&body_b))
+            .unwrap();
+
+        let size_of = |reference: &str, context: &FileTextContext| -> u64 {
+            let (id, _) = crate::media::parse_reference(reference).unwrap();
+            let key = cache_key(&context.settings, "application/pdf");
+            fs::metadata(cache_root.join(id).join(&key)).unwrap().len()
+        };
+
+        // Extract A first with a generous cap so its entry is committed.
+        let generous = ctx(
+            root.path(),
+            FileTextSettings {
+                enabled: true,
+                converter: FileTextConverter::Builtin,
+                ..Default::default()
+            },
+        );
+        extract(&store, session, &artifact_a.reference, &generous).unwrap();
+        let len_a = size_of(&artifact_a.reference, &generous);
+        // Backdate A's entry so eviction order is deterministic.
+        let (id_a, _) = crate::media::parse_reference(&artifact_a.reference).unwrap();
+        let path_a = cache_root.join(id_a).join(cache_key(&generous.settings, "application/pdf"));
+        let file = fs::OpenOptions::new().write(true).open(&path_a).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        drop(file);
+
+        // Now extract B under a cap that fits B alone but not A + B.
+        let len_b_estimate = len_a; // same payload shape
+        let tight = ctx(
+            root.path(),
+            FileTextSettings {
+                enabled: true,
+                converter: FileTextConverter::Builtin,
+                cache_max_bytes: len_b_estimate + 16,
+                ..Default::default()
+            },
+        );
+        extract(&store, session, &artifact_b.reference, &tight).unwrap();
+
+        // A was older and must have been evicted; B survives.
+        assert!(!path_a.exists());
+        let (id_b, _) = crate::media::parse_reference(&artifact_b.reference).unwrap();
+        assert!(cache_root.join(id_b).join(cache_key(&tight.settings, "application/pdf")).exists());
+    }
+
+    #[test]
+    fn cache_eviction_is_best_effort_and_never_fails_extraction() {
+        let (root, store) = store();
+        let session = SessionId::new();
+        let artifact = store
+            .put_file(
+                session,
+                "application/pdf",
+                "report.pdf",
+                &pdf("BT (bounded) Tj ET"),
+            )
+            .unwrap();
+        // A cap of 1 byte can never hold any real entry; extraction must
+        // still succeed and simply leave nothing cached behind.
+        let context = ctx(
+            root.path(),
+            FileTextSettings {
+                enabled: true,
+                converter: FileTextConverter::Builtin,
+                cache_max_bytes: 1,
+                ..Default::default()
+            },
+        );
+        let extracted = extract(&store, session, &artifact.reference, &context).unwrap();
+        assert!(extracted.text.contains("bounded"));
     }
 
     #[test]
