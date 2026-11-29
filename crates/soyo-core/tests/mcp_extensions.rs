@@ -1253,12 +1253,12 @@ async fn tasks_get_projects_status_and_input_requests() {
     }
 }
 
-/// `tools/call` returning a `CreateTaskResult` yields a `mcp_task_created`
-/// error only when both opt-in and server capability are present; a missing
-/// opt-in keeps `outcome_unknown` (fail-closed).
+/// `tools/call` returning a `CreateTaskResult` is accepted only when both
+/// the client opt-in and the server capability are present; either one
+/// missing keeps the fail-closed `outcome_unknown` path (G-16).
 #[tokio::test]
 async fn call_tool_task_response_needs_opt_in() {
-    // opt-in + advertised server: the task handle surfaces as `mcp_task_created`.
+    // opt-in + advertised server: the task handle surfaces as a `mcp_task` result.
     let (client, _srv) = spawn_mock_with_options(
         ServerCfg {
             advertise_tasks: true,
@@ -1295,6 +1295,28 @@ async fn call_tool_task_response_needs_opt_in() {
         .await
         .unwrap_err();
     assert_eq!(err2.code(), "outcome_unknown", "err2: {err2:?}");
+
+    // opt-in but the server never advertised the tasks extension (G-16):
+    // a task-shaped response must stay fail-closed as well.
+    let (unadvertised, _srv3) = spawn_mock_with_options(
+        ServerCfg {
+            advertise_tasks: false,
+            serve_tasks: true,
+            ..ServerCfg::default()
+        },
+        McpLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    assert!(!unadvertised.server_capabilities().tasks);
+    assert!(unadvertised.tasks_enabled());
+    let catalog3 = unadvertised.list_tools(&Never).await.unwrap();
+    let err3 = unadvertised
+        .call_tool("create_report", json!({}), catalog3.generation, &Never)
+        .await
+        .unwrap_err();
+    assert_eq!(err3.code(), "outcome_unknown", "err3: {err3:?}");
 }
 
 /// `tasks/cancel` and `tasks/update` reach the wire and are acknowledged.

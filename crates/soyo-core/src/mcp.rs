@@ -1006,7 +1006,9 @@ impl McpClient {
             .map_err(|failure| tool_failure(failure, attempted.load(Ordering::Acquire)))?
             .map_err(|failure| tool_failure(service_error(failure), true))?;
         match response {
-            CallToolResponse::Task(created) if self.tasks_enabled => {
+            CallToolResponse::Task(created)
+                if self.tasks_enabled && self.server_capabilities().tasks =>
+            {
                 // SEP-2663: server materialized a task instead of a final
                 // result. Surface a bounded handle; completion is observed
                 // via tasks/get, not by replaying the tool call.
