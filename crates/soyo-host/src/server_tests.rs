@@ -1020,12 +1020,10 @@ mod tests {
         let (dir, _workspace, local, worker, handle) = remote_worker_harness(port).await;
         let _hold = dir;
 
-        // SR-04 probe strategy: claim with a short custom TTL (2s, far below
-        // the 60s default). After one heartbeat, the lease must still expire
-        // close to heartbeat_time + 2s — if the renewal silently fell back to
-        // the 60s default the task would NOT be recovered at that horizon.
-        // The store-level exactness is covered by the task_queue tests; this
-        // is the end-to-end behavioral witness.
+        // SR-04: the claim below negotiates a 10-minute TTL and the heartbeat
+        // must renew against it — the end-to-end witness for the negotiated
+        // TTL surviving renewal is `remote_worker_custom_ttl_drives_expiry`
+        // below; the exact arithmetic is covered by the task_queue tests.
         let task: serde_json::Value = local
             .call_typed("task_submit", &json!({"input": "ttl task"}))
             .await
@@ -1466,6 +1464,88 @@ mod tests {
             .await
             .unwrap();
         assert!(none.is_none());
+
+        local.shutdown_daemon().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
+
+    /// SR-04 end-to-end witness: a lease claimed with a short custom TTL
+    /// expires close to heartbeat_time + custom TTL after one renewal — far
+    /// earlier than the 60-second default a silent fallback would produce.
+    #[tokio::test]
+    async fn remote_worker_custom_ttl_drives_expiry() {
+        let _guard = serial().await;
+        let _helper_dir_env = EnvGuard::set(&[("SOYO_HELPER_DIR", "")]);
+        let port = free_tcp_port();
+        let (dir, _workspace, local, worker, handle) = remote_worker_harness(port).await;
+        let _hold = dir;
+
+        let task: serde_json::Value = local
+            .call_typed("task_submit", &json!({"input": "short ttl task"}))
+            .await
+            .unwrap();
+        let task_id = task["task_id"].as_str().unwrap().to_owned();
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_assign",
+                &json!({"task_id": task_id, "worker_id": "worker-1"}),
+            )
+            .await
+            .unwrap();
+        // Claim with a 5-second TTL. The margins below tolerate several
+        // seconds of scheduling jitter on a loaded machine; a fallback to
+        // the 60s default differs from the honored TTL by an order of
+        // magnitude, so the probe does not need fine timing.
+        let dispatch: serde_json::Value = worker
+            .call_typed::<_, Option<serde_json::Value>>(
+                "remote_task_claim",
+                &json!({"worker_id": "worker-1", "lease_ttl_ms": 5_000}),
+            )
+            .await
+            .unwrap()
+            .expect("dispatched task");
+        let attempt = dispatch["attempt"].as_u64().unwrap() as u32;
+        worker
+            .call_typed::<_, serde_json::Value>(
+                "remote_task_start",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt}),
+            )
+            .await
+            .unwrap();
+        // One heartbeat at ~1s renews the lease. If the renewal honors the
+        // negotiated TTL the lease dies near heartbeat+5s; the 60s fallback
+        // would keep it alive for another minute.
+        tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
+        let heartbeat: serde_json::Value = worker
+            .call_typed(
+                "remote_task_heartbeat",
+                &json!({"worker_id": "worker-1", "task_id": task_id, "attempt": attempt}),
+            )
+            .await
+            .expect("heartbeat");
+        assert_eq!(heartbeat["renewed"], true);
+        // Control at heartbeat+2.5s: the honored lease still has ~2.5s left,
+        // so the task must not be recovered yet.
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        let recovered: Vec<serde_json::Value> =
+            local.call_typed("task_recover", &json!({})).await.unwrap();
+        assert!(
+            !recovered.iter().any(|record| record["task_id"] == task_id.as_str()),
+            "lease must still be alive inside the honored TTL window: {recovered:?}"
+        );
+        // At heartbeat+8s the honored lease (heartbeat+5s) expired ~3s ago.
+        // The 60s fallback would keep it alive for ~50s more, so recovery
+        // here is only possible when the negotiated TTL was honored.
+        tokio::time::sleep(std::time::Duration::from_millis(5_500)).await;
+        let recovered: Vec<serde_json::Value> =
+            local.call_typed("task_recover", &json!({})).await.unwrap();
+        let record = recovered
+            .iter()
+            .find(|record| record["task_id"] == task_id.as_str());
+        assert!(
+            record.is_some(),
+            "lease must expire near heartbeat+5s when the custom TTL is honored"
+        );
 
         local.shutdown_daemon().await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
