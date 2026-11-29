@@ -314,7 +314,7 @@ fn eval_passes_the_recorded_fixture_set() -> Result<(), Box<dyn std::error::Erro
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8(out.stdout)?;
-    assert!(text.contains("3 passed"), "{text}");
+    assert!(text.contains("4 passed"), "{text}");
     assert!(text.contains("failed-tool"), "{text}");
     // The JSON envelope carries the same per-case fields as a run report plus
     // the expected outcome, checks and pass/fail verdict.
@@ -324,7 +324,7 @@ fn eval_passes_the_recorded_fixture_set() -> Result<(), Box<dyn std::error::Erro
         .output()?;
     let value = successful(&out);
     let cases = value["data"]["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), 4);
     assert_eq!(value["data"]["failed"], 0);
     let denied = cases
         .iter()

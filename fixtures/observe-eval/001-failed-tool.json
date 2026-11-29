@@ -3,7 +3,7 @@
   "description": "One successful read followed by a failing exec; diagnose pinpoints the exec.",
   "expect": {
     "steps": 5,
-    "failed_step": 3,
+    "failed_step": 2,
     "error_code": "tool_error",
     "run_status": "failed"
   },

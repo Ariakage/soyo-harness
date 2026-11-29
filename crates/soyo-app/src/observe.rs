@@ -57,9 +57,16 @@ pub enum StepStatus {
 pub struct TimelineStep {
     /// Monotonic index assigned by the projection (0-based).
     pub index: usize,
-    /// Event sequence when the step comes from the persisted event table;
-    /// history-derived steps carry the message ordinal instead.
-    pub seq: u64,
+    /// Persisted event sequence for event steps; history ordinals are
+    /// positional and do not share the event sequence namespace, so
+    /// history-derived steps carry `None` rather than an overlapping number.
+    pub seq: Option<u64>,
+    /// Reference sequence this step is anchored to: the step's own event
+    /// sequence when it has one, otherwise the nearest causal event sequence
+    /// (a user text anchors to its run's start, an assistant text to the
+    /// model finish that produced it). Steps without any causal anchor — user
+    /// input that never produced a persisted run — sort after anchored steps.
+    pub sort_seq: u64,
     pub kind: StepKind,
     /// Run this step belongs to, when known.
     pub run_id: Option<String>,
@@ -455,15 +462,120 @@ fn event_step(
     Some((label, input, output, status, code))
 }
 
-fn history_steps(
-    snapshot: &SessionSnapshot,
-    run_filter: &Option<String>,
-    steps: &mut Vec<TimelineStep>,
+/// Internal step representation while the projection is open: the persisted
+/// event sequence is kept separately from the causal anchor and the history
+/// ordinal so the final ordering never mixes the two namespaces.
+struct PendingStep {
+    step: TimelineStep,
+    /// Persisted event sequence when this step comes from the events table.
+    event_seq: Option<u64>,
+    /// Insertion position of the history item inside its bucket; unrelated to
+    /// event sequences, used only to order text within one causal position.
+    history_ordinal: Option<usize>,
+}
+
+fn push_step(
+    steps: &mut Vec<PendingStep>,
+    step: TimelineStep,
+    event_seq: Option<u64>,
+    history_ordinal: Option<usize>,
 ) {
+    steps.push(PendingStep {
+        step,
+        event_seq,
+        history_ordinal,
+    });
+}
+
+/// Project the events table into pending steps, honouring the run filter.
+fn event_steps(
+    snapshot: &SessionSnapshot,
+    run_filter: Option<&str>,
+    steps: &mut Vec<PendingStep>,
+) -> Result<(), BoundaryError> {
+    for raw in &snapshot.events {
+        let event: soyo_core::contract::Event = serde_json::from_value(raw.clone())
+            .map_err(|_| error("storage_corrupt", "invalid replay event"))?;
+        let run = event.run_id.map(|run| run.0.to_string());
+        if let Some(wanted) = run_filter
+            && run.as_deref() != Some(wanted)
+        {
+            continue;
+        }
+        let Some((label, input, output, status, code)) = event_step(&event.payload) else {
+            continue;
+        };
+        push_step(
+            steps,
+            TimelineStep {
+                index: usize::MAX,
+                seq: Some(event.seq),
+                sort_seq: event.seq,
+                kind: event_step_kind(&event.payload),
+                run_id: run,
+                label,
+                input: bounded(input, STEP_FIELD),
+                output: bounded(output, DETAIL_FIELD),
+                status,
+                error_code: code,
+            },
+            Some(event.seq),
+            None,
+        );
+    }
+    Ok(())
+}
+
+/// One history bucket: the rows produced inside one span of a run, bounded
+/// by the tool rows that prove which run was open. A run interleaved by a
+/// retry appears as several buckets; each carries the causal position of the
+/// span it covers so text never crosses into another run.
+struct Bucket<'a> {
+    /// Run these rows belong to. `None` rows are user input that never
+    /// produced a persisted run (or could not be attributed at all).
+    run: Option<String>,
+    /// Maximum event sequence journaled inside this run before the bucket's
+    /// last attributed row — the causal position assistant rows anchor after.
+    after_seq: Option<u64>,
+    /// Minimum event sequence journaled inside this run — user input anchors
+    /// just before it, so the question precedes the run it triggered.
+    first_seq: Option<u64>,
+    /// Runs table start order position, the deterministic fallback ordering
+    /// when a run journaled no events at all.
+    run_order: usize,
+    items: Vec<(usize, &'a HistoryItem)>,
+}
+
+/// Split persisted history into per-run buckets using tool-call run
+/// attribution as the skeleton: the first tool row of a run opens it, its
+/// tool result closes it, and the user input immediately preceding the run's
+/// first attributed row is claimed as that run's trigger. Everything between
+/// one bucket's close and the next bucket's open is trailing assistant output
+/// of the closed run; input after the final closed run never ran.
+fn split_buckets<'a>(snapshot: &'a SessionSnapshot) -> Vec<Bucket<'a>> {
     use std::collections::HashMap;
-    // Map (call_id,name) → run so tool history can join its run when the
-    // persisted tool_calls row names one.
+    // call_id → run attribution. The durable tool journal is authoritative;
+    // events supplement it for rows too old to carry a journal entry.
     let mut call_runs: HashMap<String, String> = HashMap::new();
+    for raw in &snapshot.events {
+        let Ok(event) = serde_json::from_value::<soyo_core::contract::Event>(raw.clone()) else {
+            continue;
+        };
+        let Some(run) = event.run_id.map(|run| run.0.to_string()) else {
+            continue;
+        };
+        let call_id = match &event.payload {
+            EventPayload::ToolRequested { call_id, .. }
+            | EventPayload::ToolStarted { call_id, .. }
+            | EventPayload::ToolFinished { call_id, .. } => Some(call_id),
+            _ => None,
+        };
+        if let Some(call_id) = call_id {
+            call_runs
+                .entry(call_id.clone())
+                .or_insert_with(|| run.clone());
+        }
+    }
     for call in &snapshot.tool_calls {
         if let (Some(id), Some(run)) = (
             call["call_id"].as_str().map(str::to_owned),
@@ -472,143 +584,497 @@ fn history_steps(
             call_runs.insert(id, run);
         }
     }
+    // Per-run event sequence extents and the runs-table start order.
+    let mut first_seq: HashMap<String, u64> = HashMap::new();
+    let mut last_seq: HashMap<String, u64> = HashMap::new();
+    for raw in &snapshot.events {
+        let Ok(event) = serde_json::from_value::<soyo_core::contract::Event>(raw.clone()) else {
+            continue;
+        };
+        let Some(run) = event.run_id.map(|run| run.0.to_string()) else {
+            continue;
+        };
+        first_seq
+            .entry(run.clone())
+            .and_modify(|seq| *seq = (*seq).min(event.seq))
+            .or_insert(event.seq);
+        last_seq
+            .entry(run)
+            .and_modify(|seq| *seq = (*seq).max(event.seq))
+            .or_insert(event.seq);
+    }
+    // The runs table is ordered by start time and complete (snapshot
+    // validation rejects events for unknown runs), so it is the one causal
+    // run ordering — regardless of which runs journaled events.
+    let run_order: Vec<String> = snapshot
+        .runs
+        .iter()
+        .filter_map(|run_row| run_row["run_id"].as_str().map(str::to_owned))
+        .collect();
+    // Pass one: the attribution skeleton. Every tool row belongs to its run;
+    // user input is buffered until a run claims it; unattributed text rows
+    // position themselves in pass two.
+    struct Row<'a> {
+        ordinal: usize,
+        item: &'a HistoryItem,
+        run: Option<String>,
+    }
+    let mut rows: Vec<Row<'a>> = Vec::new();
     for (ordinal, item) in snapshot.session.history.iter().enumerate() {
-        let seq = ordinal as u64;
-        let (kind, label, input, output, status, code, run) = match item {
-            HistoryItem::UserText(text) => (
-                StepKind::UserText,
-                "user".to_owned(),
-                serde_json::json!({"text":display_text(text, STEP_FIELD)}),
-                Value::Null,
-                StepStatus::Ok,
-                None,
-                None,
-            ),
-            HistoryItem::AssistantText(text) => (
-                StepKind::AssistantText,
-                "assistant".to_owned(),
-                Value::Null,
-                serde_json::json!({"text":display_text(text, STEP_FIELD)}),
-                StepStatus::Ok,
-                None,
-                None,
-            ),
-            HistoryItem::AssistantPartial(text) => (
-                StepKind::AssistantText,
-                "assistant (partial)".to_owned(),
-                Value::Null,
-                serde_json::json!({"text":display_text(text, STEP_FIELD),"partial":true}),
-                StepStatus::Ok,
-                None,
-                None,
-            ),
-            HistoryItem::ToolCall(call) => {
-                let run = call_runs.get(&call.call_id).cloned();
-                (
+        let run = match item {
+            HistoryItem::ToolCall(call) => call_runs.get(&call.call_id).cloned(),
+            HistoryItem::ToolResult { call_id, .. } => call_runs.get(call_id).cloned(),
+            _ => None,
+        };
+        rows.push(Row { ordinal, item, run });
+    }
+    // Pass two: attribute text rows. Scanning forward, a user row belongs to
+    // the run of the next attributed row after it (that is the run it
+    // triggered); scanning the same neighbourhood, an assistant row belongs
+    // to the run of the previous attributed row before it (that is the run
+    // that produced it). When both directions disagree inside one contiguous
+    // text block, the user/assistant boundary splits the block.
+    let mut text_run: Vec<Option<String>> = vec![None; rows.len()];
+    let mut previous: Option<String> = None;
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(run) = &row.run {
+            previous = Some(run.clone());
+            continue;
+        }
+        if matches!(row.item, HistoryItem::UserText(_)) {
+            // A user input opens a new run: assistant output after it belongs
+            // to that run, never to the run before it.
+            previous = None;
+            continue;
+        }
+        if matches!(
+            row.item,
+            HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_)
+        ) {
+            text_run[index] = previous.clone();
+        }
+    }
+    let mut next: Option<String> = None;
+    // Assistant rows that open a model response immediately precede that
+    // response's tool rows in one commit; scanning backward, they adopt the
+    // run of the attributed row ahead when no user input intervenes. Trailing
+    // assistant output was already claimed by the forward scan, so only gaps
+    // fill here.
+    let mut next_tool: Option<String> = None;
+    let mut user_boundary = false;
+    for (index, row) in rows.iter().enumerate().rev() {
+        if let Some(run) = &row.run {
+            next = Some(run.clone());
+            if matches!(row.item, HistoryItem::ToolCall(_)) {
+                next_tool = Some(run.clone());
+                user_boundary = false;
+            }
+            continue;
+        }
+        if matches!(row.item, HistoryItem::UserText(_)) {
+            text_run[index] = next.clone();
+            user_boundary = true;
+            continue;
+        }
+        if matches!(
+            row.item,
+            HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_)
+        ) && text_run[index].is_none()
+            && !user_boundary
+        {
+            text_run[index] = next_tool.clone();
+        }
+    }
+    // Positional inference for sessions without any tool journal evidence:
+    // when the user inputs and the persisted runs correspond one-to-one (the
+    // canonical question-answer session — each driver appends exactly one
+    // input per run), the Nth user text triggered the Nth run in start order
+    // and the assistant output following it belongs to that run. Anything
+    // else (steering input, compacted runs, interrupted input) breaks the
+    // correspondence and the rows stay unattributed rather than guessing.
+    let user_count = rows
+        .iter()
+        .filter(|row| matches!(row.item, HistoryItem::UserText(_)))
+        .count();
+    if user_count > 0 && user_count == run_order.len() {
+        let mut next_run = 0usize;
+        let mut current: Option<String> = None;
+        for (index, row) in rows.iter().enumerate() {
+            match row.item {
+                HistoryItem::UserText(_) => {
+                    if text_run[index].is_none() && row.run.is_none() {
+                        if let Some(run) = run_order.get(next_run) {
+                            text_run[index] = Some(run.clone());
+                            current = Some(run.clone());
+                        }
+                    } else {
+                        current = row.run.clone().or_else(|| text_run[index].clone());
+                    }
+                    next_run = next_run.saturating_add(1);
+                }
+                HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_) => {
+                    if text_run[index].is_none() && row.run.is_none() {
+                        text_run[index] = current.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Pass three: build buckets. Consecutive rows sharing one run merge into
+    // one bucket; a run re-entered after another bucket opens a fresh one.
+    let mut buckets: Vec<Bucket<'a>> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if matches!(row.item, HistoryItem::ProviderItem { .. }) {
+            continue;
+        }
+        let run = row.run.clone().or_else(|| text_run[index].clone());
+        // A user row attributed backwards can only trigger a run that has not
+        // opened yet; an assistant row attributed forwards can only extend a
+        // run still open. Within one contiguous text block the boundary rule
+        // keeps both consistent, so merging by run alone is safe.
+        let merge = buckets
+            .last_mut()
+            .and_then(|bucket| (bucket.run == run && run.is_some()).then_some(bucket));
+        match merge {
+            Some(bucket) => bucket.items.push((row.ordinal, row.item)),
+            None => {
+                let order = run
+                    .as_deref()
+                    .and_then(|run| run_order.iter().position(|known| known == run))
+                    .unwrap_or(usize::MAX);
+                buckets.push(Bucket {
+                    first_seq: run.as_deref().and_then(|run| first_seq.get(run).copied()),
+                    after_seq: run.as_deref().and_then(|run| last_seq.get(run).copied()),
+                    run_order: order,
+                    run,
+                    items: vec![(row.ordinal, row.item)],
+                });
+            }
+        }
+    }
+    buckets
+}
+
+/// Project a committed snapshot into a replayable, ordered timeline.
+///
+/// Ordering is causal, not namespace-merged: events carry their persisted
+/// sequence, user text anchors to the start of the run it triggered,
+/// assistant text anchors after the run activity that produced it, and the
+/// history ordinal of a message never compares against an event sequence.
+///
+/// `run_filter` limits the projection to one run: its persisted events, its
+/// journaled tool rows, and the user/assistant text attributed to it. Text
+/// belonging to other runs is excluded rather than leaked into the filter.
+/// The projection never mutates the snapshot.
+pub fn project_timeline(
+    snapshot: &SessionSnapshot,
+    run_filter: Option<&str>,
+) -> Result<Timeline, BoundaryError> {
+    let session_id = snapshot.session.id.0.to_string();
+    let mut pending = Vec::new();
+    // Persisted events carry schema-v1 ordering (seq) — the spine of the run.
+    event_steps(snapshot, run_filter, &mut pending)?;
+    // History buckets attach the conversation surface to that spine. Each
+    // bucket projects to a contiguous slice of the final timeline: user input
+    // first, then the run's events interleaved with its tool rows, then its
+    // assistant output. Runs order by their first causal position.
+    struct Projected {
+        run_order: usize,
+        rows: Vec<PendingStep>,
+        /// Runs with no history bucket contribute their events directly;
+        /// empty for conversation-backed spans.
+        raw_events: Vec<PendingStep>,
+    }
+    let mut projected: Vec<Projected> = Vec::new();
+    for bucket in split_buckets(snapshot) {
+        if let Some(wanted) = run_filter
+            && bucket.run.as_deref() != Some(wanted)
+        {
+            continue;
+        }
+        // Causal anchors: user input lands just before the run's first event,
+        // assistant output strictly after its last journaled position so it
+        // can never precede the model activity that produced it. A run that
+        // journaled no events has no causal position; its rows sort after
+        // anchored content, ordered among themselves by the runs table.
+        let before = bucket
+            .first_seq
+            .map(|seq| seq.saturating_sub(1))
+            .unwrap_or(u64::MAX - 1);
+        let inside = bucket.first_seq.unwrap_or(u64::MAX - 1);
+        let after = bucket
+            .after_seq
+            .map(|seq| seq.saturating_add(1))
+            .unwrap_or(u64::MAX);
+        let mut rows = Vec::new();
+        // Only the leading user input of a run span anchors before the run's
+        // first event — that is the input that triggered it. User rows after
+        // any of the run's activity are mid-run steering input: their causal
+        // position is inside the run, so they anchor with the trailing output
+        // rather than ahead of a run already in progress.
+        let mut seen_activity = false;
+        for (ordinal, item) in &bucket.items {
+            let (kind, label, input, output, status, code) = match item {
+                HistoryItem::UserText(text) => (
+                    StepKind::UserText,
+                    "user".to_owned(),
+                    serde_json::json!({"text":display_text(text, STEP_FIELD)}),
+                    Value::Null,
+                    StepStatus::Ok,
+                    None,
+                ),
+                HistoryItem::AssistantText(text) => (
+                    StepKind::AssistantText,
+                    "assistant".to_owned(),
+                    Value::Null,
+                    serde_json::json!({"text":display_text(text, STEP_FIELD)}),
+                    StepStatus::Ok,
+                    None,
+                ),
+                HistoryItem::AssistantPartial(text) => (
+                    StepKind::AssistantText,
+                    "assistant (partial)".to_owned(),
+                    Value::Null,
+                    serde_json::json!({"text":display_text(text, STEP_FIELD),"partial":true}),
+                    StepStatus::Ok,
+                    None,
+                ),
+                HistoryItem::ToolCall(call) => (
                     StepKind::ToolCall,
                     format!("tool {}", call.name),
                     serde_json::json!({"call_id":call.call_id,"name":call.name,"arguments":call.arguments}),
                     Value::Null,
                     StepStatus::Ok,
                     None,
-                    run,
-                )
-            }
-            HistoryItem::ToolResult { call_id, result } => {
-                let run = call_runs.get(call_id).cloned();
-                let (status, code) = if result.ok {
-                    (StepStatus::Ok, None)
-                } else {
+                ),
+                HistoryItem::ToolResult { call_id, result } => {
+                    let (status, code) = if result.ok {
+                        (StepStatus::Ok, None)
+                    } else {
+                        (
+                            StepStatus::Failed,
+                            result.error.as_ref().map(|error| error.code.clone()),
+                        )
+                    };
                     (
-                        StepStatus::Failed,
-                        result.error.as_ref().map(|error| error.code.clone()),
+                        StepKind::ToolCall,
+                        format!("tool result {call_id}"),
+                        serde_json::json!({"call_id":call_id}),
+                        serde_json::json!({"result":result}),
+                        status,
+                        code,
                     )
-                };
-                (
-                    StepKind::ToolCall,
-                    format!("tool result {call_id}"),
-                    serde_json::json!({"call_id":call_id}),
-                    serde_json::json!({"result":result}),
-                    status,
-                    code,
-                    run,
-                )
+                }
+                HistoryItem::ProviderItem { .. } => continue,
+            };
+            let sort_seq = match item {
+                HistoryItem::UserText(_) if !seen_activity => before,
+                HistoryItem::UserText(_) => after,
+                HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_) => after,
+                _ => inside,
+            };
+            if !matches!(item, HistoryItem::UserText(_)) {
+                seen_activity = true;
             }
-            HistoryItem::ProviderItem { .. } => continue,
-        };
-        if let Some(wanted) = run_filter
-            && let Some(run) = &run
-            && run != wanted
-        {
-            continue;
+            rows.push(PendingStep {
+                step: TimelineStep {
+                    index: usize::MAX,
+                    seq: None,
+                    sort_seq,
+                    kind,
+                    run_id: bucket.run.clone(),
+                    label,
+                    input: bounded(input, STEP_FIELD),
+                    output: bounded(output, DETAIL_FIELD),
+                    status,
+                    error_code: code,
+                },
+                event_seq: None,
+                history_ordinal: Some(*ordinal),
+            });
         }
-        steps.push(TimelineStep {
-            index: usize::MAX,
-            seq,
-            kind,
-            run_id: run,
-            label,
-            input: bounded(input, STEP_FIELD),
-            output: bounded(output, DETAIL_FIELD),
-            status,
-            error_code: code,
+        // Buckets order by their run's position in the runs table: runs are
+        // sequential under the session lock, so start order is already the
+        // causal order between runs. Event sequences only order content
+        // inside one run, never across runs — a run that journaled no events
+        // still lands in its true position instead of sorting behind
+        // everything anchored.
+        projected.push(Projected {
+            run_order: bucket.run_order,
+            rows,
+            raw_events: Vec::new(),
         });
     }
-}
-
-/// Project a committed snapshot into a replayable, ordered timeline.
-///
-/// `run_filter` limits the projection to a single run's persisted events and
-/// tool rows; session-level user/assistant text has no run association and is
-/// always retained for context. The projection never mutates the snapshot.
-pub fn project_timeline(
-    snapshot: &SessionSnapshot,
-    run_filter: Option<&str>,
-) -> Result<Timeline, BoundaryError> {
-    let session_id = snapshot.session.id.0.to_string();
-    let run_filter = run_filter.map(str::to_owned);
-    let mut steps = Vec::new();
-    // Persisted events carry schema-v1 ordering (seq) — primary timeline.
+    // Merge the bucket slices with the event spine: every event lands inside
+    // its own run's span, after that span's user input and before its
+    // assistant output; event-less content keeps the fallback order.
+    let mut merged: Vec<PendingStep> = Vec::new();
+    let mut events_by_run: std::collections::HashMap<Option<String>, Vec<PendingStep>> =
+        std::collections::HashMap::new();
+    for step in pending {
+        events_by_run
+            .entry(step.step.run_id.clone())
+            .or_default()
+            .push(step);
+    }
+    // Session-level events carry no run id, but their sequence positions
+    // them: a `session.created`/`session.resumed` is journaled immediately
+    // before the run it introduces, so each one joins that run's span at its
+    // head. Only events with no following run at all (mode exchanges outside
+    // any run, a final resume that never started) open the timeline.
+    let mut session_events = events_by_run.remove(&None).unwrap_or_default();
+    session_events.sort_by_key(|step| step.event_seq.unwrap_or(u64::MAX));
+    let mut run_starts: Vec<(u64, String)> = Vec::new();
     for raw in &snapshot.events {
-        let event: soyo_core::contract::Event = serde_json::from_value(raw.clone())
-            .map_err(|_| error("storage_corrupt", "invalid replay event"))?;
-        let run = event.run_id.map(|run| run.0.to_string());
-        if let Some(wanted) = &run_filter
-            && let Some(run) = &run
-            && run != wanted
-        {
-            continue;
-        }
-        let Some((label, input, output, status, code)) = event_step(&event.payload) else {
+        let Ok(event) = serde_json::from_value::<soyo_core::contract::Event>(raw.clone()) else {
             continue;
         };
-        steps.push(TimelineStep {
-            index: usize::MAX,
-            seq: event.seq,
-            kind: event_step_kind(&event.payload),
-            run_id: run,
-            label,
-            input: bounded(input, STEP_FIELD),
-            output: bounded(output, DETAIL_FIELD),
-            status,
-            error_code: code,
+        if matches!(event.payload, EventPayload::RunStarted { .. })
+            && let Some(run) = event.run_id.map(|run| run.0.to_string())
+        {
+            run_starts.push((event.seq, run));
+        }
+    }
+    run_starts.sort();
+    let first_start = run_starts.first().map(|(seq, _)| *seq).unwrap_or(0);
+    let mut trailing_session_events: Vec<PendingStep> = Vec::new();
+    for step in session_events {
+        let seq = step.event_seq.unwrap_or(0);
+        let owner = run_starts
+            .iter()
+            .find(|(start, _)| *start > seq)
+            .map(|(_, run)| run.clone());
+        match owner {
+            Some(run) => events_by_run.entry(Some(run)).or_default().push(step),
+            // Below every run start the event genuinely opens the session;
+            // anything later trailed a resume whose run never started.
+            None if first_start == 0 || seq < first_start => merged.push(step),
+            None => trailing_session_events.push(step),
+        }
+    }
+    // Runs that journaled events but have no history bucket at all
+    // (compaction runs write no conversation rows) project as their own span
+    // and join the ordering at their run's start position — not blindly
+    // appended behind everything else.
+    let runless: Vec<Option<String>> = events_by_run
+        .keys()
+        .filter(|run| run.is_some())
+        .cloned()
+        .collect();
+    for run in runless {
+        let bucketed = projected
+            .iter()
+            .any(|bucket| bucket.rows.first().and_then(|row| row.step.run_id.clone()) == run);
+        if bucketed {
+            continue;
+        }
+        let Some(mut events) = events_by_run.remove(&run) else {
+            continue;
+        };
+        events.sort_by_key(|step| step.event_seq.unwrap_or(u64::MAX));
+        let order = run
+            .as_deref()
+            .and_then(|run| {
+                snapshot
+                    .runs
+                    .iter()
+                    .position(|row| row["run_id"].as_str() == Some(run))
+            })
+            .unwrap_or(usize::MAX);
+        // The span is nothing but raw events; the merge loop emits them in
+        // journal order without the history-partition dance.
+        projected.push(Projected {
+            run_order: order,
+            rows: Vec::new(),
+            raw_events: events,
         });
     }
-    // History items (user/assistant text, tool call/result rows without a
-    // matching persisted event) fill in the conversation surface.
-    history_steps(snapshot, &run_filter, &mut steps);
-    // Ordering: events first by seq, then history ordinals interleaved so
-    // user/assistant text lands around the calls it describes.
-    steps.sort_by_key(|step| step.seq);
+    projected.sort_by_key(|bucket| bucket.run_order);
+    for bucket in projected {
+        if !bucket.raw_events.is_empty() {
+            // A run with no conversation rows: the journal is the whole span.
+            merged.extend(bucket.raw_events);
+            continue;
+        }
+        let run = bucket.rows.first().and_then(|row| row.step.run_id.clone());
+        let mut events = events_by_run.remove(&run).unwrap_or_default();
+        events.sort_by_key(|step| step.event_seq.unwrap_or(u64::MAX));
+        // Within one run's span the rows order by their causal anchor, then by
+        // history ordinal: the triggering user input lands at the run's start,
+        // tool rows and events interleave inside it, assistant output and any
+        // mid-run steering input follow the activity they belong to. Events
+        // precede history rows sharing one position because they are the
+        // authoritative journal of that position.
+        let mut rows = bucket.rows;
+        rows.sort_by_key(|row| (row.step.sort_seq, row.history_ordinal.unwrap_or(0)));
+        // Anchors compare against the run's own journaled extent — session
+        // events interleaved into the span must not move the boundary the
+        // trigger input was anchored against.
+        let first_event_seq = events
+            .iter()
+            .filter(|step| step.step.run_id.is_some())
+            .filter_map(|step| step.event_seq)
+            .min()
+            .unwrap_or(u64::MAX);
+        let last_event_seq = events
+            .iter()
+            .filter(|step| step.step.run_id.is_some())
+            .filter_map(|step| step.event_seq)
+            .max()
+            .unwrap_or(0);
+        let (before, middle): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+            row.step.kind == StepKind::UserText && row.step.sort_seq < first_event_seq
+        });
+        let (inside, after): (Vec<_>, Vec<_>) = middle
+            .into_iter()
+            .partition(|row| row.step.sort_seq <= last_event_seq);
+        // Tool rows are the transcript duplicates of the run's tool events:
+        // they belong inside the execution body — after `run started`, before
+        // the terminal `run finished` — never ahead of the run nor behind its
+        // completion.
+        let terminal = events.iter().rposition(|step| {
+            step.step.kind == StepKind::RunBoundary && step.step.label == "run finished"
+        });
+        let (body, terminal_events): (Vec<_>, Vec<_>) = match terminal {
+            Some(position) => {
+                let mut body = events;
+                let terminal_events = body.split_off(position);
+                (body, terminal_events)
+            }
+            None => (events, Vec::new()),
+        };
+        merged.extend(before);
+        merged.extend(body);
+        merged.extend(inside);
+        merged.extend(after);
+        merged.extend(terminal_events);
+    }
+    // Any events still unclaimed (a run id with neither journal rows nor a
+    // runs-table entry — corrupt or filtered input) close the projection in
+    // sequence order rather than vanishing silently.
+    let mut leftovers: Vec<PendingStep> = events_by_run.into_values().flatten().collect();
+    leftovers.sort_by_key(|step| step.event_seq.unwrap_or(u64::MAX));
+    merged.extend(leftovers);
+    merged.extend(trailing_session_events);
+    let pending = merged;
     // Runs in start order for the boundary view.
     let mut runs: Vec<String> = Vec::new();
     for run in &snapshot.runs {
         if let Some(id) = run["run_id"].as_str() {
+            if let Some(wanted) = run_filter
+                && id != wanted
+            {
+                continue;
+            }
             runs.push(id.to_owned());
         }
     }
-    for (index, step) in steps.iter_mut().enumerate() {
+    let mut steps = Vec::with_capacity(pending.len());
+    for (index, entry) in pending.into_iter().enumerate() {
+        let mut step = entry.step;
         step.index = index;
+        steps.push(step);
     }
     Ok(Timeline {
         session_id,
@@ -1303,6 +1769,251 @@ mod tests {
     fn run_report_requires_an_existing_run() {
         let snapshot = base_snapshot();
         assert!(run_report(&snapshot, "missing").is_err());
+    }
+
+    /// Build one realistic run's persisted evidence: a user input journaled
+    /// through history, the run's causal events, and the assistant reply.
+    /// Mirrors the interactive event order — `run.started`, one model round
+    /// with a tool call and result, `model.finished`, `run.finished` — the
+    /// exact shape `C-01` reproduced as misordered.
+    fn realistic_run(
+        snapshot: &mut SessionSnapshot,
+        run_id: RunId,
+        base_seq: u64,
+        user: &str,
+        assistant: &str,
+    ) {
+        let session_id = snapshot.session.id;
+        snapshot
+            .session
+            .history
+            .push(HistoryItem::UserText(user.into()));
+        snapshot
+            .session
+            .history
+            .push(HistoryItem::ToolCall(ToolCall {
+                call_id: format!("call-{base_seq}"),
+                name: "exec".into(),
+                arguments: json!({"command":"ls"}).to_string(),
+            }));
+        snapshot.session.history.push(HistoryItem::ToolResult {
+            call_id: format!("call-{base_seq}"),
+            result: ToolResult::success(Some(json!({"text":"files"}))),
+        });
+        snapshot
+            .session
+            .history
+            .push(HistoryItem::AssistantText(assistant.into()));
+        snapshot.tool_calls.push(json!({
+            "run_id": run_id.0.to_string(),
+            "call_id": format!("call-{base_seq}"),
+            "call": {"call_id": format!("call-{base_seq}"), "name":"exec","arguments":"{}"},
+            "state":"succeeded",
+            "result": {"ok":true,"data":{"text":"files"},"error":null,"truncated":false,"media_refs":[]},
+        }));
+        let mut seq = base_seq;
+        let mut event = |payload: EventPayload, run: Option<RunId>| {
+            seq += 1;
+            serde_json::to_value(Event {
+                schema_version: 1,
+                session_id,
+                run_id: run,
+                seq,
+                timestamp: "2026-11-24T00:00:01Z".into(),
+                payload,
+            })
+            .unwrap()
+        };
+        let result = RunResult {
+            schema_version: 1,
+            session_id: Some(session_id),
+            run_id: Some(run_id),
+            status: RunStatus::Completed,
+            stop_reason: None,
+            text: Some(assistant.into()),
+            error: None,
+            usage: None,
+            artifacts: vec![],
+            persistence: None,
+        };
+        snapshot.events.extend(vec![
+            event(
+                EventPayload::RunStarted {
+                    work_mode: WorkMode::Work,
+                    permissions: soyo_core::contract::PermissionMode::Auto,
+                    profile: "p".into(),
+                },
+                Some(run_id),
+            ),
+            event(
+                EventPayload::ModelStarted {
+                    request_id: format!("req-{base_seq}"),
+                    purpose: soyo_core::contract::ModelPurpose::Execution,
+                    profile: "p".into(),
+                },
+                Some(run_id),
+            ),
+            event(
+                EventPayload::ToolFinished {
+                    call_id: format!("call-{base_seq}"),
+                    name: "exec".into(),
+                    result: ToolResult::success(Some(json!({"text":"files"}))),
+                },
+                Some(run_id),
+            ),
+            event(
+                EventPayload::ModelFinished {
+                    request_id: format!("req-{base_seq}"),
+                    purpose: soyo_core::contract::ModelPurpose::Execution,
+                    ok: true,
+                    usage: None,
+                    error: None,
+                },
+                Some(run_id),
+            ),
+            event(EventPayload::RunFinished(result.clone()), Some(run_id)),
+        ]);
+        snapshot.runs.push(json!({
+            "run_id": run_id.0.to_string(),
+            "run": {},
+            "result": serde_json::to_value(&result).unwrap(),
+            "started_at": base_seq,
+            "finished_at": base_seq + 10,
+        }));
+    }
+
+    fn labels(timeline: &Timeline) -> Vec<&str> {
+        timeline
+            .steps
+            .iter()
+            .map(|step| step.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn c01_user_precedes_run_started_and_assistant_follows_model_finished() {
+        let mut snapshot = base_snapshot();
+        snapshot.session.history.clear();
+        let run_id = RunId::new();
+        snapshot.runs.clear();
+        realistic_run(&mut snapshot, run_id, 100, "run echo", "done");
+        let timeline = project_timeline(&snapshot, None).unwrap();
+        let labels = labels(&timeline);
+        let user = labels.iter().position(|label| *label == "user").unwrap();
+        let started = labels
+            .iter()
+            .position(|label| *label == "run started")
+            .unwrap();
+        let model_finished = labels
+            .iter()
+            .position(|label| *label == "model finished")
+            .unwrap();
+        let assistant = labels
+            .iter()
+            .position(|label| *label == "assistant")
+            .unwrap();
+        let finished = labels
+            .iter()
+            .position(|label| *label == "run finished")
+            .unwrap();
+        assert!(
+            user < started,
+            "user input must precede the run it triggered: {labels:?}"
+        );
+        assert!(
+            assistant > model_finished,
+            "assistant text must follow the model finish that produced it: {labels:?}"
+        );
+        assert!(
+            assistant < finished,
+            "assistant text precedes the run finish: {labels:?}"
+        );
+        // The failed C-01 ordering placed the tool result at the run-start
+        // position; causal projection keeps it strictly inside the run.
+        let tool_result = labels
+            .iter()
+            .position(|label| label.starts_with("tool result"))
+            .unwrap_or_else(|| panic!("no tool result in {labels:?}"));
+        assert!(tool_result > started && tool_result < finished);
+    }
+
+    #[test]
+    fn c02_run_filter_excludes_other_runs_text() {
+        let mut snapshot = base_snapshot();
+        snapshot.session.history.clear();
+        snapshot.runs.clear();
+        let run1 = RunId::new();
+        let run2 = RunId::new();
+        realistic_run(&mut snapshot, run1, 100, "first input", "first answer");
+        realistic_run(&mut snapshot, run2, 200, "second input", "second answer");
+        let timeline = project_timeline(&snapshot, Some(&run2.0.to_string())).unwrap();
+        let text: Vec<String> = timeline
+            .steps
+            .iter()
+            .filter_map(|step| {
+                step.input["text"]
+                    .as_str()
+                    .or_else(|| step.output["text"].as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert!(
+            text.iter().any(|t| t.contains("second input")),
+            "run2 filter keeps its own input: {text:?}"
+        );
+        assert!(
+            text.iter().any(|t| t.contains("second answer")),
+            "run2 filter keeps its own answer: {text:?}"
+        );
+        assert!(
+            !text
+                .iter()
+                .any(|t| t.contains("first input") || t.contains("first answer")),
+            "run2 filter must exclude run1 text: {text:?}"
+        );
+        // Every attributed step belongs to the filtered run.
+        let run2_id = run2.0.to_string();
+        assert!(
+            timeline
+                .steps
+                .iter()
+                .all(|step| step.run_id.as_deref() == Some(run2_id.as_str())),
+            "every projected step must be attributed to the filtered run"
+        );
+    }
+
+    #[test]
+    fn run_without_events_still_projects_its_conversation_positionally() {
+        // The pre-C-03 task-run shape: a finished run with zero journaled
+        // events. Positional inference still attributes the user input and
+        // the assistant answer to the run instead of dropping them.
+        let mut snapshot = base_snapshot();
+        snapshot.session.history.clear();
+        snapshot.runs.clear();
+        let run_id = RunId::new();
+        snapshot
+            .session
+            .history
+            .push(HistoryItem::UserText("durable task input".into()));
+        snapshot
+            .session
+            .history
+            .push(HistoryItem::AssistantText("task finished.".into()));
+        snapshot.runs.push(json!({
+            "run_id": run_id.0.to_string(),
+            "run": {},
+            "result": null,
+            "started_at": 1,
+            "finished_at": 2,
+        }));
+        let timeline = project_timeline(&snapshot, Some(&run_id.0.to_string())).unwrap();
+        assert_eq!(timeline.steps.len(), 2, "{:?}", labels(&timeline));
+        assert_eq!(timeline.steps[0].kind, StepKind::UserText);
+        assert_eq!(timeline.steps[1].kind, StepKind::AssistantText);
+        assert!(
+            timeline.steps.iter().all(|step| step.run_id.is_some()),
+            "positional inference must attribute both rows to the run"
+        );
     }
 
     fn eval_case(expect: EvalExpect) -> EvalCase {

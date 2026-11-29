@@ -342,7 +342,7 @@ soyo diagnose SESSION_ID
 soyo session report SESSION_ID --run RUN_ID --file ./run-report.md
 ```
 
-`usage` 聚合 run_metrics 的 token、费用与 profile 归因，`--by` 选 run／profile／day 分组（day 按 UTC 日界，仅跨会话路径可用），`--since` 限制近 N 天（默认30）。`replay` 按事件序与 history 序重建时间线，`--step` 输出该步完整输入输出。`diagnose` 定位第一个 failed／denied／cancelled 步骤并给出最近健康步骤与错误码。`session report` 把指定 run 的元数据、结果、metrics、时间线与诊断发布为 Markdown 或 JSON 文件（独占创建、0600，与 `session export` 同约定）。四者均支持 text／json／jsonl，取消退出130、其他错误退出2，细节见[日志说明](observability.md)。
+`usage` 聚合 run_metrics 的 token、费用与 profile 归因，`--by` 选 run／profile／day 分组（day 按 UTC 日界，仅跨会话路径可用），`--since` 限制近 N 天（默认30）。`replay` 按因果序重建时间线——user 文本在其 run 之前、assistant 文本在产生它的模型活动之后、tool 行留在 run 内部，`--step` 输出该步完整输入输出；`--run` 过滤只保留归属于该 run 的文本，无法归因的文本宁可缺失也不混入。`diagnose` 定位第一个 failed／denied／cancelled 步骤并给出最近健康步骤与错误码。`session report` 把指定 run 的元数据、结果、metrics、时间线与诊断发布为 Markdown 或 JSON 文件（独占创建、0600，与 `session export` 同约定）。四者均支持 text／json／jsonl，取消退出130、其他错误退出2，细节见[日志说明](observability.md)。
 
 固定任务集版本回归评估读取目录下的录制快照 fixture，离线投影并与期望逐项比对；任一用例不匹配时退出码 2，便于 CI 捕获版本回归：
 

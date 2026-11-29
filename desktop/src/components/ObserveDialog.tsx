@@ -41,7 +41,9 @@ interface ObserveUsageData {
 
 interface TimelineStep {
   index: number;
-  seq: number;
+  /// Persisted event sequence for event steps; history-derived rows carry
+  /// null because message ordinals do not share the event sequence namespace.
+  seq: number | null;
   kind: string;
   run_id: string | null;
   label: string;
