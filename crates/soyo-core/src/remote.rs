@@ -575,12 +575,41 @@ impl RemoteSyncStore {
         Ok((buf, meta.len()))
     }
 
-    /// Start (or restart) a chunked blob upload.
+    fn declared_path(&self, sha256: &str) -> Result<PathBuf, BoundaryError> {
+        if !valid_sha256(sha256) {
+            return Err(failure(error_codes::INVALID_ARGS, "blob digest is invalid"));
+        }
+        Ok(self.root.join("tmp").join(format!("{sha256}.declared")))
+    }
+
+    /// Size declared when the upload started, if the upload is in flight.
+    fn declared_total(&self, sha256: &str) -> Result<Option<u64>, BoundaryError> {
+        let path = self.declared_path(sha256)?;
+        match fs::read_to_string(&path) {
+            Ok(raw) => {
+                let total = raw.trim().parse::<u64>().map_err(|_| {
+                    failure(
+                        error_codes::REMOTE_SYNC_ERROR,
+                        "blob upload budget is corrupt",
+                    )
+                })?;
+                Ok(Some(total))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(sync_error("blob upload budget is unreadable")),
+        }
+    }
+
+    /// Start (or restart) a chunked blob upload. The declared size is recorded
+    /// next to the partial file so later chunks cannot grow the upload beyond
+    /// the budget the caller committed to (SR-07).
     pub fn begin_blob(&self, sha256: &str, total_bytes: u64) -> Result<(), BoundaryError> {
         let path = self.part_path(sha256)?;
         if total_bytes > RemoteSyncLimits::default().max_file_bytes {
             return Err(limit_error("blob exceeds the per-file byte bound"));
         }
+        let declared = self.declared_path(sha256)?;
+        write_atomic(&declared, total_bytes.to_string().as_bytes(), 0o600)?;
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -594,7 +623,9 @@ impl RemoteSyncStore {
         Ok(())
     }
 
-    /// Append one chunk; `offset` must equal the bytes already received.
+    /// Append one chunk; `offset` must equal the bytes already received and
+    /// the cumulative size must stay within both the declared budget and the
+    /// hard per-file bound.
     pub fn write_blob_chunk(
         &self,
         sha256: &str,
@@ -602,6 +633,22 @@ impl RemoteSyncStore {
         data: &[u8],
     ) -> Result<(), BoundaryError> {
         let path = self.part_path(sha256)?;
+        let hard_limit = RemoteSyncLimits::default().max_file_bytes;
+        let end = offset.saturating_add(data.len() as u64);
+        if end > hard_limit {
+            return Err(limit_error("blob upload exceeds the per-file byte bound"));
+        }
+        match self.declared_total(sha256)? {
+            Some(declared) if end > declared => {
+                return Err(failure(
+                    error_codes::INVALID_ARGS,
+                    "blob upload exceeds its declared total size",
+                ));
+            }
+            // A `.part` without a begin-side budget is a legacy or orphaned
+            // upload; the hard cap above still applies.
+            _ => {}
+        }
         let meta = fs::symlink_metadata(&path)
             .map_err(|_| failure(error_codes::INVALID_ARGS, "blob upload is not started"))?;
         if !meta.is_file() || meta.file_type().is_symlink() {
@@ -627,11 +674,20 @@ impl RemoteSyncStore {
     }
 
     /// Finish a chunked upload: verify size and digest, then move it in place.
+    /// The finish size must also match the budget declared at begin.
     pub fn finish_blob(&self, sha256: &str, total_bytes: u64) -> Result<(), BoundaryError> {
         let part = self.part_path(sha256)?;
         let limit = RemoteSyncLimits::default().max_file_bytes;
         if total_bytes > limit {
             return Err(limit_error("blob exceeds the per-file byte bound"));
+        }
+        if let Some(declared) = self.declared_total(sha256)?
+            && declared != total_bytes
+        {
+            return Err(failure(
+                error_codes::INVALID_ARGS,
+                "blob upload size does not match its declared total",
+            ));
         }
         let bytes = read_file_bounded(&part, limit)?;
         if bytes.len() as u64 != total_bytes {
@@ -653,6 +709,7 @@ impl RemoteSyncStore {
         }
         fs::rename(&part, &target)
             .map_err(|_| failure(error_codes::REMOTE_SYNC_ERROR, "blob commit failed"))?;
+        let _ = fs::remove_file(self.declared_path(sha256)?);
         Ok(())
     }
 
@@ -1449,6 +1506,63 @@ mod tests {
             error_codes::INVALID_ARGS
         );
         assert!(!store.has_blob(&wrong));
+    }
+
+    #[test]
+    fn chunked_upload_enforces_the_declared_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RemoteSyncStore::open(dir.path()).unwrap();
+        // Declare 4 bytes, then try to push past the declared budget (SR-07).
+        let sha = sha256_hex(b"overflow");
+        store.begin_blob(&sha, 4).unwrap();
+        store.write_blob_chunk(&sha, 0, b"ab").unwrap();
+        assert_eq!(
+            store.write_blob_chunk(&sha, 2, b"cde").unwrap_err().0.code,
+            error_codes::INVALID_ARGS
+        );
+        // Within budget is accepted; finish with a mismatched total is not.
+        store.write_blob_chunk(&sha, 2, b"cd").unwrap();
+        assert_eq!(
+            store.finish_blob(&sha, 3).unwrap_err().0.code,
+            error_codes::INVALID_ARGS
+        );
+        // Re-beginning the upload resets the budget.
+        let data = b"reshaped";
+        let sha = sha256_hex(data);
+        store.begin_blob(&sha, data.len() as u64).unwrap();
+        store.write_blob_chunk(&sha, 0, data).unwrap();
+        store.finish_blob(&sha, data.len() as u64).unwrap();
+        assert_eq!(store.get_blob(&sha).unwrap(), data);
+        // The declared-size sidecar is cleaned up after a successful finish.
+        assert!(store.declared_total(&sha).unwrap().is_none());
+    }
+
+    #[test]
+    fn chunked_upload_rejects_begin_over_hard_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RemoteSyncStore::open(dir.path()).unwrap();
+        let sha = "a".repeat(64);
+        let over = RemoteSyncLimits::default().max_file_bytes + 1;
+        assert_eq!(
+            store.begin_blob(&sha, over).unwrap_err().0.code,
+            error_codes::REMOTE_SYNC_LIMIT
+        );
+        // Even without a begin-side budget, a chunk may never cross the hard
+        // per-file cap.
+        let part = store.part_path(&sha).unwrap();
+        std::fs::write(&part, vec![b'x'; 1024]).unwrap();
+        let data = vec![b'y'; 1024];
+        let offset = RemoteSyncLimits::default().max_file_bytes - 512;
+        // Move the part file close to the cap, then append beyond it.
+        std::fs::write(&part, vec![b'x'; offset as usize]).unwrap();
+        assert_eq!(
+            store
+                .write_blob_chunk(&sha, offset, &data)
+                .unwrap_err()
+                .0
+                .code,
+            error_codes::REMOTE_SYNC_LIMIT
+        );
     }
 
     #[test]
