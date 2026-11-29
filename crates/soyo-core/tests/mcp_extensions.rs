@@ -1241,7 +1241,11 @@ async fn tasks_get_projects_status_and_input_requests() {
             }
             "completed" => {
                 assert!(proj.info.result.is_some());
-                assert_eq!(proj.info.result.as_ref().unwrap()["isError"], false);
+                // The default fixture payload exceeds the projection budget:
+                // it must arrive as an omission descriptor, never verbatim.
+                let result = proj.info.result.as_ref().unwrap();
+                assert!(proj.info.truncated, "oversized payload must truncate");
+                assert_eq!(result["omitted"], "task_result");
             }
             "failed" => {
                 assert!(proj.info.error.is_some());
@@ -1365,6 +1369,60 @@ async fn tasks_cancel_and_update_complete() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "invalid_args");
+}
+
+/// Terminal `result`/`error` payloads observe bounded projection instead of
+/// passing server-controlled JSON verbatim (G-17): oversized payloads are
+/// replaced by an omission descriptor and `truncated` is set.
+#[tokio::test]
+async fn terminal_payload_projection_is_bounded() {
+    let oversized = json!({
+        "content": [{"type": "text", "text": "task finished"}],
+        "isError": false,
+        "entries": (0..300).map(|index| format!("entry-{index}-{}", "y".repeat(1000))).collect::<Vec<_>>()
+    });
+    let (client, _srv) = spawn_mock_with_options(
+        ServerCfg {
+            advertise_tasks: true,
+            tasks_status: "completed".into(),
+            tasks_result: Some(oversized),
+            ..ServerCfg::default()
+        },
+        McpLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    let proj = client.get_task("task-abc", &Never).await.unwrap();
+    let result = proj.info.result.expect("completed task carries a result");
+    assert!(proj.info.truncated, "oversized payload must mark truncated");
+    assert!(
+        result.get("omitted").is_some(),
+        "oversized payload must be replaced by an omission descriptor: {result}"
+    );
+    assert!(result.get("content").is_none());
+
+    // A small payload passes through intact and unmarked.
+    let small = json!({
+        "content": [{"type": "text", "text": "task finished"}],
+        "isError": false
+    });
+    let (client2, _srv2) = spawn_mock_with_options(
+        ServerCfg {
+            advertise_tasks: true,
+            tasks_status: "completed".into(),
+            tasks_result: Some(small),
+            ..ServerCfg::default()
+        },
+        McpLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    let proj2 = client2.get_task("task-abc", &Never).await.unwrap();
+    let result2 = proj2.info.result.expect("completed task carries a result");
+    assert!(!proj2.info.truncated);
+    assert_eq!(result2["content"][0]["text"], "task finished");
 }
 
 /// A hanging `tasks/get` maps to `mcp_timeout`, not an unbounded wait.

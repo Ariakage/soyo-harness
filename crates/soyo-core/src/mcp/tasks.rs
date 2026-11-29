@@ -16,6 +16,12 @@ const MAX_TASK_ID_BYTES: usize = 256;
 const MAX_STATUS_MESSAGE_BYTES: usize = 2048;
 const MAX_INPUT_REQUESTS: usize = 64;
 
+/// Longest single string retained inside a projected request/terminal payload.
+const MAX_PAYLOAD_STRING_BYTES: usize = 2048;
+/// Depth/node caps mirror the registry's bounded-json defensive shape.
+const MAX_PAYLOAD_NODES: usize = 4096;
+const MAX_PAYLOAD_DEPTH: usize = 32;
+
 /// Host-facing projection of one server task snapshot (`tasks/get` result).
 ///
 /// `status` mirrors SEP-2663 terminal/working states; `run_state` maps them
@@ -36,12 +42,20 @@ pub struct McpTaskInfo {
     /// Only present when `status == "input_required"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_requests: Vec<McpTaskInputRequest>,
-    /// Terminal `result` object verbatim from `tasks/get` (`completed` only).
+    /// Terminal `result` object from `tasks/get` (`completed` only), bounded
+    /// to `MAX_TERMINAL_PAYLOAD_BYTES` encoded bytes. When the payload exceeds
+    /// the budget it is replaced by an omission descriptor and `truncated`
+    /// is set — server-controlled JSON never enters the model context raw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    /// Terminal `error` object verbatim from `tasks/get` (`failed` only).
+    /// Terminal `error` object from `tasks/get` (`failed` only), bounded the
+    /// same way as `result`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Value>,
+    /// `true` when `result`, `error` or any input-request payload was reduced
+    /// to fit its projection budget.
+    #[serde(default)]
+    pub truncated: bool,
     /// Suggested server poll interval in milliseconds, if advertised.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll_interval_ms: Option<u64>,
@@ -128,7 +142,96 @@ fn input_request_method(request: &rmcp::model::InputRequest) -> &'static str {
     }
 }
 
-fn project_detailed(task: rmcp::model::DetailedTask) -> McpTaskProjection {
+fn truncate_string(text: &mut String, mut length: usize) {
+    while !text.is_char_boundary(length) {
+        length -= 1;
+    }
+    text.truncate(length);
+}
+
+/// Defensive shape+size reduction for server-controlled JSON. Strings are
+/// capped per-node and control characters other than `\n`/`\t` are stripped;
+/// structure beyond the node/depth caps is replaced by an omission marker.
+/// Returns `true` when anything was cut or stripped. The result is serialized
+/// once more by the caller's byte budget.
+fn reduce_json(value: &mut Value, depth: usize, nodes: &mut usize, cut: &mut bool) {
+    *nodes += 1;
+    if *nodes > MAX_PAYLOAD_NODES || depth > MAX_PAYLOAD_DEPTH {
+        *value = Value::String("[omitted: structure limit]".into());
+        *cut = true;
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            if text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                *text = text
+                    .chars()
+                    .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                    .collect();
+                *cut = true;
+            }
+            if text.len() > MAX_PAYLOAD_STRING_BYTES {
+                truncate_string(text, MAX_PAYLOAD_STRING_BYTES);
+                *cut = true;
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                reduce_json(item, depth + 1, nodes, cut);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                reduce_json(item, depth + 1, nodes, cut);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Project one bounded piece of server-controlled JSON. Returns `(value,
+/// truncated)`; oversized or unencodable payloads become an omission
+/// descriptor instead of passing raw content into the model context.
+fn project_bounded_json(value: Value, kind: &str, max_bytes: usize) -> (Value, bool) {
+    let mut reduced = value;
+    let mut cut = false;
+    reduce_json(&mut reduced, 0, &mut 0, &mut cut);
+    let encoded = match serde_json::to_vec(&reduced) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                serde_json::json!({
+                    "omitted": kind,
+                    "reason": "payload cannot be encoded",
+                }),
+                true,
+            );
+        }
+    };
+    if encoded.len() <= max_bytes {
+        return (reduced, cut);
+    }
+    (
+        serde_json::json!({
+            "omitted": kind,
+            "encoded_bytes": encoded.len(),
+            "byte_limit": max_bytes,
+        }),
+        true,
+    )
+}
+
+fn terminal_payload_budget(limits: &super::McpLimits) -> usize {
+    // Mirror the direct-call contract exactly: the same envelope reserve
+    // `project_result` applies to `tools/call` results. A tight configured
+    // result budget tightens terminal payloads the same way.
+    limits.max_result_bytes.saturating_sub(128)
+}
+
+fn project_detailed(task: rmcp::model::DetailedTask, terminal_budget: usize) -> McpTaskProjection {
     let rmcp::model::DetailedTask { task, payload, .. } = task;
     let mut info = McpTaskInfo {
         task_id: task.task_id,
@@ -142,6 +245,7 @@ fn project_detailed(task: rmcp::model::DetailedTask) -> McpTaskProjection {
         input_requests: Vec::new(),
         result: None,
         error: None,
+        truncated: false,
         poll_interval_ms: task.poll_interval_ms,
         ttl_ms: task.ttl_ms,
     };
@@ -158,10 +262,16 @@ fn project_detailed(task: rmcp::model::DetailedTask) -> McpTaskProjection {
             }
         }
         rmcp::model::TaskPayload::Completed { result } => {
-            info.result = Some(Value::Object(result));
+            let (projected, reduced) =
+                project_bounded_json(Value::Object(result), "task_result", terminal_budget);
+            info.result = Some(projected);
+            info.truncated |= reduced;
         }
         rmcp::model::TaskPayload::Failed { error: failure } => {
-            info.error = Some(Value::Object(failure));
+            let (projected, reduced) =
+                project_bounded_json(Value::Object(failure), "task_error", terminal_budget);
+            info.error = Some(projected);
+            info.truncated |= reduced;
         }
         _ => {
             // Unknown future payload variant: surface the status label but do
@@ -215,7 +325,10 @@ impl McpClient {
             .get_task(GetTaskParams::new(task_id))
             .await
             .map_err(service_error)?;
-        Ok(project_detailed(result.task))
+        Ok(project_detailed(
+            result.task,
+            terminal_payload_budget(&self.limits),
+        ))
     }
 
     /// `tasks/cancel`: signal cooperative cancellation. The acknowledgement
@@ -304,6 +417,10 @@ mod tests {
     use rmcp::model::{DetailedTask, InputRequest, InputRequests, Task, TaskPayload};
     use serde_json::json;
 
+    fn project_detailed_with_test_budget(task: DetailedTask) -> McpTaskProjection {
+        project_detailed(task, 64 * 1024)
+    }
+
     fn base_task(status: TaskStatus) -> Task {
         Task::new(
             "task-1",
@@ -338,7 +455,8 @@ mod tests {
                 TaskStatus::Cancelled => TaskPayload::Cancelled,
                 _ => unreachable!("non-exhaustive status"),
             };
-            let proj = project_detailed(DetailedTask::new(base_task(status), payload));
+            let proj =
+                project_detailed_with_test_budget(DetailedTask::new(base_task(status), payload));
             assert_eq!(proj.info.run_state, run_state);
             assert_eq!(proj.info.poll_interval_ms, Some(2_000));
             assert_eq!(proj.info.ttl_ms, Some(60_000));
@@ -370,7 +488,7 @@ mod tests {
         }
         let mut task = base_task(TaskStatus::InputRequired);
         task.status_message = Some("bad\u{7}message".into());
-        let proj = project_detailed(DetailedTask::new(
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
             task,
             TaskPayload::InputRequired { input_requests },
         ));
@@ -383,14 +501,14 @@ mod tests {
 
     #[test]
     fn projection_completed_and_failed_carry_terminal_payloads() {
-        let completed = project_detailed(DetailedTask::new(
+        let completed = project_detailed_with_test_budget(DetailedTask::new(
             base_task(TaskStatus::Completed),
             TaskPayload::Completed {
                 result: serde_json::Map::from_iter([("ok".to_owned(), json!(true))]),
             },
         ));
         assert_eq!(completed.info.result.as_ref().unwrap()["ok"], true);
-        let failed = project_detailed(DetailedTask::new(
+        let failed = project_detailed_with_test_budget(DetailedTask::new(
             base_task(TaskStatus::Failed),
             TaskPayload::Failed {
                 error: serde_json::Map::from_iter([("code".to_owned(), json!(-32603))]),
@@ -405,5 +523,57 @@ mod tests {
             assert!(check_task_id(bad).is_err());
         }
         assert!(check_task_id("task-abc").is_ok());
+    }
+
+    #[test]
+    fn terminal_payload_above_budget_is_omitted_and_marked_truncated() {
+        // Aggregate size above the budget with every string individually
+        // under the per-node cap, so the byte budget (not string capping)
+        // drives the omission.
+        let entries: Vec<String> = (0..300)
+            .map(|index| format!("entry-{index}-{}", "y".repeat(1000)))
+            .collect();
+        let huge = serde_json::Map::from_iter([("entries".to_owned(), json!(entries))]);
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
+            base_task(TaskStatus::Completed),
+            TaskPayload::Completed { result: huge },
+        ));
+        let result = proj.info.result.expect("completed payload");
+        assert!(proj.info.truncated);
+        assert_eq!(result["omitted"], "task_result");
+        assert!(result.get("content").is_none());
+    }
+
+    #[test]
+    fn small_terminal_payload_passes_through_unmarked() {
+        let small = serde_json::Map::from_iter([(
+            "content".to_owned(),
+            json!([{"type": "text", "text": "done"}]),
+        )]);
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
+            base_task(TaskStatus::Completed),
+            TaskPayload::Completed { result: small },
+        ));
+        let result = proj.info.result.expect("completed payload");
+        assert!(!proj.info.truncated);
+        assert_eq!(result["content"][0]["text"], "done");
+    }
+
+    #[test]
+    fn payload_strings_are_capped_and_control_characters_stripped() {
+        let long = "a".repeat(MAX_PAYLOAD_STRING_BYTES + 16);
+        let result =
+            serde_json::Map::from_iter([("note".to_owned(), json!(format!("{long}\u{7}")))]);
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
+            base_task(TaskStatus::Completed),
+            TaskPayload::Completed { result },
+        ));
+        let note = proj.info.result.unwrap()["note"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(proj.info.truncated);
+        assert!(note.len() <= MAX_PAYLOAD_STRING_BYTES);
+        assert!(!note.contains('\u{7}'));
     }
 }
