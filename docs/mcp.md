@@ -59,8 +59,8 @@ invoice_export = [
 
 - **opt-in 门控**：`[mcp.tasks] enabled = false` 为默认。仅在开启后客户端于 `initialize` 的 `capabilities.extensions` 中通告该扩展；关闭时即使 server 通告支持，`tools/call` 返回的 `CreateTaskResult` 仍按 `outcome_unknown` 失败关闭，工具目录不变。对称地，opt-in 开启但 server 未在能力协商中通告该扩展时，`tools/call` 返回的任务形结果同样按 `outcome_unknown` 失败关闭——接受任务句柄要求双侧门控同时成立。
 - **宿主工具零漂移**：`mcp_get_task`、`mcp_cancel_task`、`mcp_respond_task` 仅当 opt-in 开启**且**至少一个已连接 server 通告 `io.modelcontextprotocol/tasks` 时才注册；`get` 为 `ExternalReadOnly`（PLAN 只读可见），`cancel`／`respond` 会改变 server 端状态、为 `ExternalUnknown`（PLAN 不可用）。
-- **状态投影**：`tasks/get` 投影为 `run_state`（`working→running`、`input_required→needs_input`、`completed→done`、`failed→failed`、`cancelled→cancelled`，未知 terminal variant 归 `unknown`）；`input_requests` 封顶 64 条并仅接受 server 列出的 outstanding keys。终态 `result`／`error` 载荷与常规 `tools/call` 结果一样有界投影，超限或不支持的载荷以省略描述符替代并置 `truncated`，server 控制的任意 JSON（含 base64）不会原文进入模型上下文。
-- **边界沿用**：`mcp_respond_task` 拒绝空集合；`mcp_cancel_task` ack 不代表已终止（须再 `mcp_get_task` 观察终态）；所有 `tasks/*` 调用复用 `McpLimits.request_timeout` 与取消语义；任务内部任何 `tools/call` 继续走既有权限与 sandbox，宿主不自动续跑。
+- **状态投影**：`tasks/get` 投影为 `run_state`（`working→running`、`input_required→needs_input`、`completed→done`、`failed→failed`、`cancelled→cancelled`，未知 terminal variant 归 `unknown`）；`input_requests` 封顶 64 条并仅接受 server 列出的 outstanding keys。每条 input request 的 `params`（elicitation 的提问与 schema、sampling 的消息等）经有界投影后一并展示——应答前必须先阅读所答内容；终态 `result`／`error` 载荷与常规 `tools/call` 结果一样有界投影，超限或不支持的载荷以省略描述符替代并置 `truncated`，server 控制的任意 JSON（含 base64）不会原文进入模型上下文。
+- **边界沿用**：`mcp_respond_task` 拒绝空集合，且只投递 server 当前列出的 outstanding keys——投递前宿主在同一限时有界段内重新 `tasks/get` 核对键集，答非所问（含混入未知键）在客户端即拒绝、不上线；`mcp_cancel_task` ack 不代表已终止（须再 `mcp_get_task` 观察终态）；所有 `tasks/*` 调用复用 `McpLimits.request_timeout` 与取消语义；任务内部任何 `tools/call` 继续走既有权限与 sandbox，宿主不自动续跑。elicitation 立场与直连通道一致：宿主不替用户自动确认或填写，模型只应回答用户在本会话中明确指示的内容。
 
 ```toml
 [mcp.tasks]

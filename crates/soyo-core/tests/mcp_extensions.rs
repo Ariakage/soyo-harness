@@ -1329,6 +1329,9 @@ async fn tasks_cancel_and_update_complete() {
     let (client, mut srv) = spawn_mock_with_options(
         ServerCfg {
             advertise_tasks: true,
+            // Outstanding-key validation (G-20) requires the task to be in
+            // `input_required` with `elic-1` outstanding for the respond below.
+            tasks_status: "input_required".into(),
             ..ServerCfg::default()
         },
         McpLimits::default(),
@@ -1369,6 +1372,83 @@ async fn tasks_cancel_and_update_complete() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "invalid_args");
+}
+
+/// `tasks/respond` rejects keys the server did not list as outstanding,
+/// before any `tasks/update` reaches the wire (G-20); a correct key set is
+/// delivered. Answer content is visible in the `get_task` projection so the
+/// model is never answering blind.
+#[tokio::test]
+async fn respond_task_validates_outstanding_keys() {
+    let (client, mut srv) = spawn_mock_with_options(
+        ServerCfg {
+            advertise_tasks: true,
+            tasks_status: "input_required".into(),
+            ..ServerCfg::default()
+        },
+        McpLimits::default(),
+        None,
+        true,
+    )
+    .await;
+
+    // The input request projection carries the question payload (G-20).
+    let proj = client.get_task("task-abc", &Never).await.unwrap();
+    assert_eq!(proj.answerable_keys, vec!["elic-1".to_string()]);
+    let params = proj.info.input_requests[0]
+        .params
+        .as_ref()
+        .expect("input request params must be projected");
+    assert_eq!(params["message"], "Confirm report delivery?");
+
+    // Unknown keys are rejected client-side; the wire never sees tasks/update.
+    let err = client
+        .respond_task(
+            "task-abc",
+            BTreeMap::from([("invented-key".into(), json!({"action": "accept"}))]),
+            &Never,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_args", "err: {err:?}");
+    while let Ok(req) = srv.requests.try_recv() {
+        assert_ne!(req["method"], "tasks/update");
+    }
+
+    // Mixed sets fail as a whole: the valid key must not be delivered either.
+    let err = client
+        .respond_task(
+            "task-abc",
+            BTreeMap::from([
+                ("elic-1".into(), json!({"action": "accept"})),
+                ("invented".into(), json!({"action": "accept"})),
+            ]),
+            &Never,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_args");
+    while let Ok(req) = srv.requests.try_recv() {
+        assert_ne!(req["method"], "tasks/update");
+    }
+
+    // The outstanding key is delivered.
+    client
+        .respond_task(
+            "task-abc",
+            BTreeMap::from([("elic-1".into(), json!({"action": "decline"}))]),
+            &Never,
+        )
+        .await
+        .unwrap();
+    let mut saw_update = false;
+    while let Ok(req) = srv.requests.try_recv() {
+        if req["method"] == "tasks/update" {
+            saw_update = true;
+            assert!(req["params"]["inputResponses"]["elic-1"].is_object());
+        }
+    }
+    assert!(saw_update);
 }
 
 /// Terminal `result`/`error` payloads observe bounded projection instead of

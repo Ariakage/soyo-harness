@@ -16,6 +16,8 @@ const MAX_TASK_ID_BYTES: usize = 256;
 const MAX_STATUS_MESSAGE_BYTES: usize = 2048;
 const MAX_INPUT_REQUESTS: usize = 64;
 
+/// Encoded byte budget for one input-request `params` projection.
+const MAX_INPUT_REQUEST_PARAMS_BYTES: usize = 8 * 1024;
 /// Longest single string retained inside a projected request/terminal payload.
 const MAX_PAYLOAD_STRING_BYTES: usize = 2048;
 /// Depth/node caps mirror the registry's bounded-json defensive shape.
@@ -72,6 +74,12 @@ pub struct McpTaskInputRequest {
     /// Method name (`sampling/createMessage` / `elicitation/create` /
     /// `roots/list`). Untrusted server data.
     pub method: String,
+    /// Bounded projection of the request's `params`: the question the server
+    /// is asking (elicitation message and schema, sampling messages). Without
+    /// this the model answers blind — it cannot know what a key refers to.
+    /// Oversized or unencodable payloads are omitted rather than passed raw.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
 }
 
 /// Projection outcome of a `tasks/get` call: the info the model sees plus the
@@ -140,6 +148,14 @@ fn input_request_method(request: &rmcp::model::InputRequest) -> &'static str {
         rmcp::model::InputRequest::ListRoots(_) => "roots/list",
         _ => "unknown",
     }
+}
+
+/// Extract the `params` object of one server-initiated input request, the
+/// question the model must see before it can answer. Everything except the
+/// envelope kind is data the server controls.
+fn input_request_params(request: &rmcp::model::InputRequest) -> Option<Value> {
+    let value = serde_json::to_value(request).ok()?;
+    value.get("params").cloned()
 }
 
 fn truncate_string(text: &mut String, mut length: usize) {
@@ -254,9 +270,19 @@ fn project_detailed(task: rmcp::model::DetailedTask, terminal_budget: usize) -> 
         rmcp::model::TaskPayload::Working | rmcp::model::TaskPayload::Cancelled => {}
         rmcp::model::TaskPayload::InputRequired { input_requests } => {
             for (key, request) in input_requests.iter().take(MAX_INPUT_REQUESTS) {
+                let params = input_request_params(request).map(|params| {
+                    let (projected, reduced) = project_bounded_json(
+                        params,
+                        "input_request_params",
+                        MAX_INPUT_REQUEST_PARAMS_BYTES,
+                    );
+                    info.truncated |= reduced;
+                    projected
+                });
                 info.input_requests.push(McpTaskInputRequest {
                     key: key.clone(),
                     method: input_request_method(request).to_owned(),
+                    params,
                 });
                 answerable.push(key.clone());
             }
@@ -294,6 +320,38 @@ impl McpClient {
         self.tasks_enabled
     }
 
+    /// Shared preconditions for every `tasks/*` wire call: the connection is
+    /// alive and both the client opt-in and the server capability are present.
+    fn ensure_tasks_supported(&self) -> Result<(), BoundaryError> {
+        self.ensure_connected()?;
+        if !self.tasks_enabled || !self.server_capabilities().tasks {
+            return Err(error(
+                "mcp_unsupported",
+                "MCP server does not advertise the tasks extension, or tasks are disabled",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `tasks/get` without timeout/cancellation wrapping: the caller composes
+    /// it into larger critical sections where the combined exchange must fit
+    /// inside one bounded window (see `respond_task`).
+    pub(crate) async fn get_task_unbounded(
+        &self,
+        task_id: &str,
+    ) -> Result<McpTaskProjection, BoundaryError> {
+        self.ensure_tasks_supported()?;
+        let result = self
+            .service
+            .get_task(GetTaskParams::new(task_id))
+            .await
+            .map_err(service_error)?;
+        Ok(project_detailed(
+            result.task,
+            terminal_payload_budget(&self.limits),
+        ))
+    }
+
     /// `tasks/get`: poll the current state of one task.
     ///
     /// Fails closed: requires the client opt-in AND a server that advertised
@@ -313,22 +371,7 @@ impl McpClient {
     }
 
     async fn get_task_inner(&self, task_id: String) -> Result<McpTaskProjection, BoundaryError> {
-        self.ensure_connected()?;
-        if !self.tasks_enabled || !self.server_capabilities().tasks {
-            return Err(error(
-                "mcp_unsupported",
-                "MCP server does not advertise the tasks extension, or tasks are disabled",
-            ));
-        }
-        let result = self
-            .service
-            .get_task(GetTaskParams::new(task_id))
-            .await
-            .map_err(service_error)?;
-        Ok(project_detailed(
-            result.task,
-            terminal_payload_budget(&self.limits),
-        ))
+        self.get_task_unbounded(&task_id).await
     }
 
     /// `tasks/cancel`: signal cooperative cancellation. The acknowledgement
@@ -349,13 +392,7 @@ impl McpClient {
     }
 
     async fn cancel_task_inner(&self, task_id: String) -> Result<(), BoundaryError> {
-        self.ensure_connected()?;
-        if !self.tasks_enabled || !self.server_capabilities().tasks {
-            return Err(error(
-                "mcp_unsupported",
-                "MCP server does not advertise the tasks extension, or tasks are disabled",
-            ));
-        }
+        self.ensure_tasks_supported()?;
         self.service
             .cancel_task(CancelTaskParams::new(task_id))
             .await
@@ -392,16 +429,27 @@ impl McpClient {
         .await?
     }
 
+    /// Validation, refresh and update are one serialized critical section:
+    /// the key check must observe the same task snapshot the update answers,
+    /// and a concurrent `mcp_respond_task` on this connection must not
+    /// interleave between them.
     async fn respond_task_inner(
         &self,
         task_id: String,
         input_responses: BTreeMap<String, Value>,
     ) -> Result<(), BoundaryError> {
-        self.ensure_connected()?;
-        if !self.tasks_enabled || !self.server_capabilities().tasks {
+        let _flight = self.task_update_lock.lock().await;
+        self.ensure_tasks_supported()?;
+        let current = self.get_task_unbounded(&task_id).await?;
+        let outstanding: std::collections::BTreeSet<&str> =
+            current.answerable_keys.iter().map(String::as_str).collect();
+        if input_responses
+            .keys()
+            .any(|key| !outstanding.contains(key.as_str()))
+        {
             return Err(error(
-                "mcp_unsupported",
-                "MCP server does not advertise the tasks extension, or tasks are disabled",
+                "invalid_args",
+                "MCP task update answers a key the server did not list as outstanding",
             ));
         }
         self.service
@@ -557,6 +605,58 @@ mod tests {
         let result = proj.info.result.expect("completed payload");
         assert!(!proj.info.truncated);
         assert_eq!(result["content"][0]["text"], "done");
+    }
+
+    #[test]
+    fn input_request_params_are_projected_with_bounds() {
+        let mut input_requests = InputRequests::new();
+        let request: InputRequest = serde_json::from_value(json!({
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "message": "Confirm delivery?",
+                "requestedSchema": {"type": "object", "properties": {"confirm": {"type": "boolean"}}}
+            }
+        }))
+        .expect("elicitation input request must deserialize");
+        input_requests.insert("elic-1".into(), request);
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
+            base_task(TaskStatus::InputRequired),
+            TaskPayload::InputRequired { input_requests },
+        ));
+        let entry = &proj.info.input_requests[0];
+        assert_eq!(entry.method, "elicitation/create");
+        let params = entry.params.as_ref().expect("params must be projected");
+        assert_eq!(params["message"], "Confirm delivery?");
+
+        // Oversized params are omitted rather than passed verbatim. The bulk
+        // rides in many small sampling messages: every string stays under
+        // the per-node cap while the aggregate exceeds the params budget.
+        let mut input_requests = InputRequests::new();
+        let messages: Vec<Value> = (0..12)
+            .map(|index| {
+                json!({"role": "user", "content": {"type": "text", "text": format!("entry-{index}-{}", "y".repeat(1000))}})
+            })
+            .collect();
+        let request: InputRequest = serde_json::from_value(json!({
+            "method": "sampling/createMessage",
+            "params": {
+                "messages": messages,
+                "maxTokens": 100
+            }
+        }))
+        .expect("sampling input request must deserialize");
+        input_requests.insert("elic-big".into(), request);
+        let proj = project_detailed_with_test_budget(DetailedTask::new(
+            base_task(TaskStatus::InputRequired),
+            TaskPayload::InputRequired { input_requests },
+        ));
+        let params = proj.info.input_requests[0]
+            .params
+            .as_ref()
+            .expect("params placeholder must exist");
+        assert_eq!(params["omitted"], "input_request_params");
+        assert!(proj.info.truncated);
     }
 
     #[test]
