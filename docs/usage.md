@@ -106,7 +106,7 @@ Thinking与长工具卡片支持点击标题或Ctrl+O展开，鼠标滚轮控制
 
 ## 持久任务与持久子 Agent
 
-跨运行持久能力默认关闭。启用 `[tasks] enabled = true` 后，`soyo task submit|list|status|pause|resume|cancel|resolve|continue|recover` 驱动普通后台任务；启用 `[subagents] enabled = true` 后，模型可用 `subagent_spawn persistent = true` 把子 Agent 落库为持久作业。两者共用 `<data_dir>/tasks/tasks.sqlite3`，但各自只管理自己的行。
+跨运行持久能力默认关闭。启用 `[tasks] enabled = true` 后，`soyo task submit|list|status|pause|resume|cancel|resolve|continue|recover` 驱动普通后台任务；启用 `[subagents] enabled = true` 后，模型可用 `subagent_spawn persistent = true` 把子 Agent 落库为持久作业。两者共用 `<data_dir>/tasks/tasks.sqlite3`，但各自只管理自己的行。删除会话要求先终结其非终态任务（`session_busy`）；`task list` 会以 `[orphaned: session deleted]` 标注会话已不存在的孤儿任务，`task recover` 在恢复未知派发时一并将它们终结为 `cancelled`。
 
 持久子 Agent 的常用命令：
 

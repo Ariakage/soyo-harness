@@ -1847,4 +1847,127 @@ scopes = ["docs:read"]
         assert_eq!(all_page.items.len(), 2);
     }
 
+    /// X-03 regression: deleting a session whose durable tasks are still
+    /// non-terminal refuses with `session_busy` instead of stranding the rows
+    /// in `tasks.sqlite3` (separate database, no cascade). Terminal-task
+    /// sessions delete cleanly.
+    #[tokio::test]
+    async fn delete_session_refuses_when_live_tasks_reference_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let cfg_path = home.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+schema_version = 1
+
+[defaults]
+profile = "fixture"
+mode = "work"
+permissions = "auto"
+
+[profiles.fixture]
+protocol = "openai-chat-completions"
+base_url = "http://127.0.0.1:9/v1"
+model = "fixture-model"
+auth = "none"
+context_window_tokens = 400000
+max_output_tokens = 4096
+
+[sandbox]
+backend = "host"
+
+[tasks]
+enabled = true
+"#,
+        )
+        .unwrap();
+        let cfg = config::load(
+            Overrides {
+                config: Some(cfg_path),
+                cwd: Some(workspace.clone()),
+                ..Default::default()
+            },
+            Environment::from_pairs([("HOME".into(), home.as_os_str().to_owned())]),
+            &workspace,
+        )
+        .unwrap();
+        assert!(cfg.tasks.enabled);
+        let state = HostService::with_config(cfg.clone()).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["task carrier".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        // Materialize a session through one prompt, then bind a queued task
+        // row to it directly in the task store (submit_task creates its own
+        // fresh session, which is not what this guard protects).
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt(submit_params("make a session"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = res.session_id.clone();
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+        state
+            .release_session_for(0, Some(session_id.as_str()))
+            .await
+            .unwrap();
+
+        let store = soyo_app::task_queue::open_task_store(&cfg).unwrap();
+        let parsed = soyo_app::session::parse_id(&session_id).expect("session id parses");
+        let task = soyo_core::task_queue::TaskRecord::new(
+            soyo_core::task_queue::TaskSeed {
+                session_id: parsed,
+                workspace: workspace.clone(),
+                profile: "fixture".into(),
+                mode: soyo_core::contract::WorkMode::Work,
+                permissions: soyo_core::contract::PermissionMode::Auto,
+                input: "guard me".into(),
+                now: "2026-11-30T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+        let task_id = task.id;
+        store.create(task).await.unwrap();
+
+        // The live task refuses the delete.
+        let err = state.delete_session(&session_id).await.unwrap_err();
+        assert_eq!(err.code, "session_busy");
+        assert!(
+            err.message.contains("task"),
+            "message should mention tasks: {}",
+            err.message
+        );
+
+        // Cancelling the task (terminal) unblocks the delete.
+        store
+            .transition(
+                task_id,
+                soyo_core::task_queue::TaskStatus::Cancelled,
+                "2026-11-30T00:01:00Z".into(),
+            )
+            .await
+            .unwrap();
+        state.delete_session(&session_id).await.unwrap();
+
+        // After the delete, the terminal task row is untouched — only
+        // non-terminal rows would have been orphaned.
+        let remaining = store.load(task_id).await.unwrap();
+        assert_eq!(
+            remaining.status,
+            soyo_core::task_queue::TaskStatus::Cancelled
+        );
+    }
+
+
 }

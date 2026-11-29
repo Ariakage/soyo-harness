@@ -948,7 +948,147 @@ async fn started_remote_dispatch_never_requeues_automatically() {
     assert_eq!(resolved.status, TaskStatus::Queued);
 }
 
+#[tokio::test]
+async fn live_task_count_and_orphan_cancel_follow_session_binding() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
 
+    let mut task = record();
+    task.workspace = workspace.clone();
+    let session_id = task.session_id;
+    let task = store.create(task).await.unwrap();
+
+    // A queued task counts as live for its session.
+    assert_eq!(
+        store
+            .count_live_tasks_for_session(session_id)
+            .await
+            .unwrap(),
+        1
+    );
+    // An unrelated session has none.
+    assert_eq!(
+        store
+            .count_live_tasks_for_session(SessionId::new())
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Cancelling orphans marks the row terminal with an explicit failure and
+    // the row can never be dispatched or resolved again.
+    let cancelled = store
+        .cancel_orphaned_for_session(session_id, "2026-11-29T00:00:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].status, TaskStatus::Cancelled);
+    assert_eq!(
+        cancelled[0].failure.as_ref().map(|f| f.code.as_str()),
+        Some("task_session_deleted")
+    );
+    assert_eq!(
+        store
+            .count_live_tasks_for_session(session_id)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // A second pass is a no-op: terminal rows are not rewritten again.
+    let revision = cancelled[0].revision;
+    let again = store
+        .cancel_orphaned_for_session(session_id, "2026-11-29T00:01:00Z".into())
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(store.load(task.id).await.unwrap().revision, revision);
+}
+
+#[tokio::test]
+async fn orphan_cancel_covers_waiting_unknown_and_skips_terminal_rows() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+
+    let mut task = record();
+    task.workspace = workspace.clone();
+    let session_id = task.session_id;
+    let task = store.create(task).await.unwrap();
+
+    // Drive the task into waiting_unknown: lease + intent, lease expiry,
+    // recovery pass.
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(2_000))
+        .await
+        .unwrap();
+    store
+        .begin_attempt(&lease, RunId::new(), 1_000, "2026-11-24T06:01:00Z".into())
+        .await
+        .unwrap();
+    let recovered = store
+        .recover_unknown(u64::MAX, "2026-11-24T06:02:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(recovered[0].status, TaskStatus::WaitingUnknown);
+
+    // waiting_unknown counts as live — the session must not be deleted out
+    // from under an unresolved task.
+    assert_eq!(
+        store
+            .count_live_tasks_for_session(session_id)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // The orphan cancel resolves it to terminal cancelled even though the
+    // resolution path would otherwise need the session context.
+    let cancelled = store
+        .cancel_orphaned_for_session(session_id, "2026-11-29T00:00:00Z".into())
+        .await
+        .unwrap();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].status, TaskStatus::Cancelled);
+
+    // A completed task in the same session is untouched by the scan.
+    let mut done = record();
+    done.workspace = workspace;
+    let mut done = done;
+    done.session_id = session_id;
+    let done = store.create(done).await.unwrap();
+    let lease = store
+        .acquire_lease(done.id, "worker".into(), 5_000, Some(5_000))
+        .await
+        .unwrap();
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_attempt(&lease, run_id, 5_000, "2026-11-24T06:03:00Z".into())
+        .await
+        .unwrap();
+    store
+        .finish_attempt(
+            &lease,
+            &dispatch,
+            summary(run_id, "2026-11-24T06:04:00Z"),
+            &metrics(),
+            "2026-11-24T06:04:00Z".into(),
+        )
+        .await
+        .unwrap();
+    let leftover = store
+        .cancel_orphaned_for_session(session_id, "2026-11-29T00:02:00Z".into())
+        .await
+        .unwrap();
+    assert!(leftover.is_empty());
+    assert_eq!(
+        store.load(done.id).await.unwrap().status,
+        TaskStatus::Completed
+    );
+}
 
 #[tokio::test]
 async fn lease_ttl_is_persisted_and_honored_by_renewal() {

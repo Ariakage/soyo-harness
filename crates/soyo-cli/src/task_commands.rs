@@ -157,14 +157,26 @@ pub async fn run(action: &TaskAction, cli: &Cli, config: &Config) -> Result<u8, 
             return Ok(0);
         }
         TaskAction::List => {
-            let tasks = soyo_app::task_queue::list_tasks(config).await?;
-            let value = json!({"schema_version":1,"data":{"tasks":tasks.clone()}});
+            let tasks = soyo_app::task_queue::list_tasks_with_orphans(config).await?;
+            let value = json!({"schema_version":1,"data":{"tasks":tasks.iter().map(|(task, orphaned)| {
+                let mut value = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("orphaned".into(), json!(orphaned));
+                }
+                value
+            }).collect::<Vec<_>>()}});
             print_value(config, &value, || {
-                for task in tasks {
+                for (task, orphaned) in &tasks {
+                    let marker = if *orphaned {
+                        " [orphaned: session deleted]"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "{} {:?} {}",
+                        "{} {:?}{} {}",
                         task.id.0,
                         task.status,
+                        marker,
                         task.input.chars().take(80).collect::<String>()
                     );
                 }
@@ -211,7 +223,11 @@ pub async fn run(action: &TaskAction, cli: &Cli, config: &Config) -> Result<u8, 
         }
         TaskAction::Recover => {
             let tasks = soyo_app::task_queue::recover_tasks(config).await?;
-            json!({"schema_version":1,"data":{"tasks":tasks}})
+            // Orphaned rows (their session was deleted) can never dispatch or
+            // resolve again; recovery is the explicit operator pass that
+            // settles them into terminal `cancelled`.
+            let orphaned = soyo_app::task_queue::cancel_orphaned_tasks(config).await?;
+            json!({"schema_version":1,"data":{"tasks":tasks,"orphaned_cancelled":orphaned}})
         }
         TaskAction::Continue {
             task_id,

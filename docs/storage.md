@@ -14,6 +14,8 @@
 
 Schema 3 为 `sessions` 表新增 `archived_at INTEGER` 可空列及索引。**归档**（archive）是可逆元数据：置位 `archived_at` 后，会话默认从列表页隐藏，但消息、运行与全部历史保持原样，恢复（unarchive）清零该列即可按原状继续使用；重复归档保留首次时间戳，归档与恢复均不改变 `updated_at` 排序字段。**删除**（delete）不可逆：在单个事务内移除会话行及全部从属行（消息、fingerprint、运行、工具调用、确认请求、事件、状态日志），随后尽力清理 `locks/` 下的 guard 与 lock 文件。两个操作都要求会话未被任何活动连接跟踪，删除还要求取得会话排他锁并在持锁期间完成事务，使并发恢复或启动只能看到删除前或删除后的完整状态。会话锁与恢复流程不感知归档状态——归档会话仍可按 ID 恢复、导出与读取快照。
 
+删除与任务队列的关系：F-08 的 `tasks/tasks.sqlite3` 是独立数据库，`tasks.session_id` 没有指向会话库的外键级联。因此宿主层 `delete_session` 在删除前检查该会话的非终态任务（queued／running／paused／blocked／waiting_unknown），存在即以 `session_busy` 失败关闭——否则 queued 行会永远对不存在的会话重派失败、`waiting_unknown` 行永远无法解决。操作员须先 `soyo task cancel` 终结任务再删除会话。对已经产生的孤儿行（例如早期版本删除过带任务的会话），`soyo task list` 以 `[orphaned: session deleted]` 标注会话行已不存在的任务，`soyo task recover` 在恢复未知派发的同时把这些孤儿任务显式终结为 `cancelled`（failure 记 `task_session_deleted`），终态行不再改动。
+
 每次执行模型请求的项目上下文来源元数据在请求前记入同一会话的状态日志：请求 ID、指纹和各来源的路径、作用域、类型及 SHA-256。记录不包含指令或 Skill 正文；持久化失败时停止该模型请求。旧会话可能没有此类记录。
 
 机器事件与相应持久状态同事务提交后输出；可见文本 delta 不单独写库。事件序号按会话预留，重启后未使用的序号留空，不会复用。每次运行的执行／审核请求计数、工具次数、持续时间及可用 token 用量和显式费率估算也记录在状态日志；会话详情可查询。

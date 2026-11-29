@@ -1314,6 +1314,95 @@ impl TaskStore {
         .map_err(|_| storage("task_storage", "Task storage worker failed"))?
     }
 
+    /// Count non-terminal tasks whose execution context is `session_id`.
+    /// Deleting a session while such rows exist strands them: queued rows
+    /// redispatch against a missing session forever and `waiting_unknown`
+    /// rows can never be resolved, so the caller refuses the delete.
+    pub async fn count_live_tasks_for_session(
+        &self,
+        session_id: crate::contract::SessionId,
+    ) -> Result<u64, BoundaryError> {
+        let connection = self.connection.clone();
+        let key = id(session_id.0);
+        tokio::task::spawn_blocking(move || {
+            let connection = connection
+                .lock()
+                .map_err(|_| storage("task_storage", "Task database lock poisoned"))?;
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE session_id=?1 AND status NOT IN ('completed','failed','cancelled')",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            u64::try_from(count).map_err(|_| storage("task_corrupt", "Task count is invalid"))
+        })
+        .await
+        .map_err(|_| storage("task_storage", "Task storage worker failed"))?
+    }
+
+    /// Repair orphaned rows after their session was deleted (or otherwise
+    /// became unrecoverable): every non-terminal task bound to `session_id`
+    /// transitions to terminal `cancelled` with an explicit failure record so
+    /// operators can still see what happened. Already terminal rows are left
+    /// untouched. Returns the cancelled records in stable id order.
+    pub async fn cancel_orphaned_for_session(
+        &self,
+        session_id: crate::contract::SessionId,
+        now: String,
+    ) -> Result<Vec<TaskRecord>, BoundaryError> {
+        let connection = self.connection.clone();
+        let secrets = self.secrets.clone();
+        let key = id(session_id.0);
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection
+                .lock()
+                .map_err(|_| storage("task_storage", "Task database lock poisoned"))?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql_error)?;
+            let mut statement = transaction
+                .prepare(
+                    "SELECT id FROM tasks WHERE session_id=?1 AND status NOT IN ('completed','failed','cancelled') ORDER BY id",
+                )
+                .map_err(sql_error)?;
+            let ids = statement
+                .query_map([&key], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?;
+            drop(statement);
+            let mut cancelled = Vec::new();
+            for raw_id in ids {
+                let task_id = raw_id
+                    .parse::<uuid::Uuid>()
+                    .map(TaskId)
+                    .map_err(|_| storage("task_corrupt", "Task ID is invalid"))?;
+                let mut record = load_connection(&transaction, task_id)?;
+                // Elide the transition for rows that reached a terminal state
+                // between the scan and now (the scan and write share one
+                // transaction, so this is belt-and-braces against row reuse).
+                if record.status.is_terminal() {
+                    continue;
+                }
+                record.status = TaskStatus::Cancelled;
+                record.failure = Some(ErrorInfo {
+                    code: "task_session_deleted".into(),
+                    message: "the session this task belonged to was deleted".into(),
+                });
+                record.updated_at = now.clone();
+                record.revision = record.revision.saturating_add(1);
+                record.validate()?;
+                write_connection(&transaction, &record, &secrets, None)?;
+                cancelled.push(record);
+            }
+            transaction.commit().map_err(sql_error)?;
+            Ok(cancelled)
+        })
+        .await
+        .map_err(|_| storage("task_storage", "Task storage worker failed"))?
+    }
+
     /// Resolve a task waiting on an unknown Run outcome. `retry` requeues the
     /// task for a fresh attempt; otherwise the task is blocked for external
     /// input. Only explicit resolution requeues — never automatic replay.

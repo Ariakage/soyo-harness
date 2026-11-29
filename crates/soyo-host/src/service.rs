@@ -2675,6 +2675,45 @@ impl HostService {
             }
         }
         let cfg = self.require_config().await?;
+        // Fail closed when live durable tasks reference this session: their
+        // rows in `tasks.sqlite3` carry no cascade (separate database), so a
+        // delete would strand them — queued rows redispatch against a missing
+        // session forever and `waiting_unknown` rows can never be resolved.
+        // Operators cancel the tasks first, or repair already-orphaned rows
+        // with `TaskStore::cancel_orphaned_for_session`.
+        if cfg.tasks.enabled {
+            // `open_task_store` applies the queue's own storage rules (secrets,
+            // timeouts); `plan_write_denied` cannot occur here because PLAN
+            // never reaches a destructive delete path in the first place.
+            match soyo_app::task_queue::open_task_store(&cfg) {
+                Ok(task_store) => {
+                    let live = task_store
+                        .count_live_tasks_for_session(parsed_id)
+                        .await
+                        .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
+                    if live > 0 {
+                        return Err(DesktopError::new(
+                            "session_busy",
+                            format!(
+                                "Session has {live} non-terminal task(s); cancel or resolve them before deleting"
+                            ),
+                        ));
+                    }
+                }
+                Err(err) if err.0.code == "task_queue_disabled" => {}
+                Err(err) if err.0.code == "plan_write_denied" => {}
+                Err(_) => {
+                    // An unreadable task store must not silently skip the
+                    // orphan guard — but it also must not invent tasks that
+                    // do not exist. Treat corruption as busy: the operator
+                    // repairs or removes the store before deleting sessions.
+                    return Err(DesktopError::new(
+                        "session_busy",
+                        "Task store cannot be inspected; refusing to orphan task rows",
+                    ));
+                }
+            }
+        }
         let store = offload_boundary(move || {
             session::open(&cfg).map_err(|err| BoundaryError::new("storage_error", err.to_string()))
         })

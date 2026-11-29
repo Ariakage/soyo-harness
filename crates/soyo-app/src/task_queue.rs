@@ -14,6 +14,7 @@ use crate::{
 };
 use soyo_core::{
     approvals::Preauthorizations,
+    boundary::Store,
     config::Config,
     contract::{BoundaryError, ErrorInfo, RunId, RunResult, RunStatus, SCHEMA_VERSION},
     input::InputHandler,
@@ -127,6 +128,64 @@ pub async fn list_tasks(config: &Config) -> Result<Vec<TaskRecord>, BoundaryErro
         .into_iter()
         .filter(|task| task.run_kind == TaskRunKind::Task)
         .collect())
+}
+
+/// Annotate each task with whether its session still exists: `(task, orphaned)`.
+/// A task is orphaned when the session row it executes against has been
+/// deleted — such a task can never dispatch or resolve again, so listings
+/// surface it honestly instead of letting it redispatch-fail forever.
+/// Session-existence checks fail open (`orphaned = false`): a session store
+/// that cannot be read must not mislabel every task as orphaned.
+pub async fn list_tasks_with_orphans(
+    config: &Config,
+) -> Result<Vec<(TaskRecord, bool)>, BoundaryError> {
+    let tasks = list_tasks(config).await?;
+    let session_store = session::open(config).ok();
+    let mut annotated = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let orphaned = match &session_store {
+            Some(store) => match store.load_session(task.session_id).await {
+                Ok(Some(_)) => false,
+                Ok(None) => true,
+                Err(_) => false,
+            },
+            None => false,
+        };
+        annotated.push((task, orphaned));
+    }
+    Ok(annotated)
+}
+
+/// Cancel every non-terminal task whose session no longer exists. This is
+/// the explicit repair path for orphaned rows: cancellation is terminal, the
+/// failure record explains the cause (`task_session_deleted`), and operators
+/// can still inspect the task afterwards. Returns the cancelled records.
+pub async fn cancel_orphaned_tasks(config: &Config) -> Result<Vec<TaskRecord>, BoundaryError> {
+    let task_store = open_task_store(config)?;
+    let session_store = session::open(config)
+        .map_err(|_| failure("storage_error", "Session store cannot be opened"))?;
+    let tasks = task_store
+        .list()
+        .await?
+        .into_iter()
+        .filter(|task| !task.status.is_terminal())
+        .collect::<Vec<_>>();
+    let mut cancelled = Vec::new();
+    for task in tasks {
+        let exists = matches!(
+            session_store.load_session(task.session_id).await,
+            Ok(Some(_))
+        );
+        if exists {
+            continue;
+        }
+        cancelled.extend(
+            task_store
+                .cancel_orphaned_for_session(task.session_id, timestamp()?)
+                .await?,
+        );
+    }
+    Ok(cancelled)
 }
 
 /// Load one Task record by id.
