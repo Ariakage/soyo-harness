@@ -910,8 +910,9 @@ export function installBrowserPreviewMock(): boolean {
           sessionId?: string | null;
           onEvent: Channel<DesktopStreamEnvelope_Deserialize>;
         };
+        const createNew = (payload as { createNew?: boolean }).createNew === true;
         const activeSid = payload.sessionId ?? CONVERSATION_SESSION.id;
-        if (activeAbort && !activeAbort.cancelled) {
+        if (activeAbort && !activeAbort.cancelled && !createNew) {
           payload.onEvent.onmessage({
             kind: "schema_event",
             data: {

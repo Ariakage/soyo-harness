@@ -480,6 +480,9 @@ impl App {
                 personal_context: backend::personal_context_dto(&self.options.personal_context),
                 anthropic_prompt_cache: self.options.anthropic_prompt_cache,
                 env: Some(self.config.environment().export_pairs()),
+                // The TUI always submits against an explicit session id — the
+                // draft-first-prompt bypass never applies.
+                create_new: false,
             };
             let remote_run = backend::spawn_remote_run(
                 remote.client.clone(),

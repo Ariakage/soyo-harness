@@ -1060,6 +1060,7 @@ export const useAppStore = create<AppState>((set, get) => {
           trimmed,
           mergedAttachments,
           targetSessionId,
+          targetSessionId === null,
           channel
         );
         if (res.status !== "ok") {

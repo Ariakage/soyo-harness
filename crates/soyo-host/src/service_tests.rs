@@ -1675,4 +1675,105 @@ scopes = ["docs:read"]
             .unwrap();
         state.set_session_archived(&session_id, true).await.unwrap();
     }
+    /// X-02 regression: a draft first prompt (`session_id: None,
+    /// create_new: true`) must never fall back to the connection's previously
+    /// bound session and steer its active run — the helper has to create a
+    /// brand-new session even while that older run is still live.
+    #[tokio::test]
+    async fn create_new_draft_prompt_never_steers_bound_session_run() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "auto");
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(move || {
+            Arc::new(GateModel {
+                entered: entered_tx.clone(),
+            })
+        }));
+
+        // Connection 1 starts a long-running task in a session it owns.
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "long task".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+        let rel1 = entered_rx.recv().await.unwrap();
+
+        // The same window enters draft state ("New session") and submits its
+        // first prompt while the old run is still active. Without `create_new`
+        // the helper falls back to the bound session and steers the run —
+        // the user's new session would never exist. `create_new` must instead
+        // bypass the binding and skip the steer fast-path entirely.
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let res = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 12,
+                },
+                SubmitPromptParams {
+                    prompt: "draft first prompt".into(),
+                    session_id: None,
+                    create_new: true,
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.action, "started");
+        assert_ne!(
+            res.session_id, s1.id,
+            "draft first prompt must create a new session, not adopt the bound one"
+        );
+        let rel2 = entered_rx.recv().await.unwrap();
+
+        // For contrast: the same submission without `create_new` keeps the
+        // legacy behavior and steers the bound session's active run.
+        let steered = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 13,
+                },
+                SubmitPromptParams {
+                    prompt: "legacy steer".into(),
+                    session_id: None,
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(mpsc::unbounded_channel().0),
+            )
+            .await
+            .unwrap();
+        // Connection 1 is now bound to the new session (start_run_ex rebinds),
+        // so the legacy path steers that new session's active run.
+        assert_eq!(steered.action, "steered");
+        assert_eq!(steered.session_id, res.session_id);
+
+        // The steered input becomes a continuation turn once the gated model
+        // finishes: the runtime starts the model a third time and that gate
+        // must be released for run2 to complete. run1 has no continuation —
+        // its single turn ends with the first release.
+        let _ = rel1.send(());
+        let _ = rel2.send(());
+        let rel3 = entered_rx.recv().await.unwrap();
+        let _ = rel3.send(());
+        assert_eq!(wait_completed(&mut rx1).await, "completed");
+        assert_eq!(wait_completed(&mut rx2).await, "completed");
+    }
+
+
 }

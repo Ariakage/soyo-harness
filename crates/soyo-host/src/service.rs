@@ -205,8 +205,24 @@ impl DesktopInner {
         }
     }
     pub fn resolve_session_id(&self, explicit: Option<&str>, conn_id: u64) -> Option<SessionId> {
+        self.resolve_session_id_opts(explicit, conn_id, false)
+    }
+
+    /// `skip_binding` bypasses the per-connection binding fallback: a draft
+    /// first prompt (`create_new`) must target a fresh session rather than the
+    /// session this connection happened to use before, otherwise the prompt
+    /// can be steered into that older session's active run.
+    pub fn resolve_session_id_opts(
+        &self,
+        explicit: Option<&str>,
+        conn_id: u64,
+        skip_binding: bool,
+    ) -> Option<SessionId> {
         if let Some(raw) = explicit {
             return session::parse_id(raw).ok();
+        }
+        if skip_binding {
+            return None;
         }
         if let Some(&sid) = self.connection_sessions.get(&conn_id)
             && self.sessions.contains_key(&sid)
@@ -1059,11 +1075,16 @@ impl HostService {
                 guard.connection_sessions.insert(owner.conn_id, wanted_sid);
                 target_sid = Some(wanted_sid);
             } else {
-                target_sid = guard.resolve_session_id(None, owner.conn_id);
+                target_sid =
+                    guard.resolve_session_id_opts(None, owner.conn_id, params.create_new);
             }
 
             // Fast-path: steer only the active run of `target_sid` owned by `owner.conn_id`.
-            if let Some(sid) = target_sid
+            // A `create_new` submission is the first prompt of a local draft —
+            // there is no run it could legitimately steer, so the fast-path is
+            // skipped entirely and `start_run_ex` creates the fresh session.
+            if !params.create_new
+                && let Some(sid) = target_sid
                 && let Some(slot) = guard.sessions.get(&sid)
                 && let Some(run_id) = slot.active_run_id
             {

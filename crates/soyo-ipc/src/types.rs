@@ -624,6 +624,14 @@ pub struct SubmitPromptParams {
     /// with `session_changed` instead of silently writing to the wrong session.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Require a brand-new session for this prompt. Interactive clients in a
+    /// local draft state (no session yet) set this so the helper never falls
+    /// back to the connection's previously bound session — without it a draft
+    /// first prompt can be steered into a run the user no longer sees. The
+    /// steer fast-path is skipped and the bind fallback in session resolution
+    /// is bypassed. Internal helper surface; not part of the D-106 SDK freeze.
+    #[serde(default)]
+    pub create_new: bool,
     /// Personal context for this run only (`soyo chat` passes preferences and
     /// session memory on every prompt). Not persisted.
     #[serde(default)]

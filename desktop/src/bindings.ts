@@ -4,10 +4,10 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	listSessions: (page: number | null, includeArchived: boolean | null) => typedError<SessionPageDto_Serialize, DesktopError>(__TAURI_INVOKE("list_sessions", { page, includeArchived })),
+	listSessions: (page: number | null, includeArchived: boolean | null, archivedFilter: boolean | null) => typedError<SessionPageDto_Serialize, DesktopError>(__TAURI_INVOKE("list_sessions", { page, includeArchived, archivedFilter })),
 	getBootstrapState: () => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("get_bootstrap_state")),
 	newSession: () => typedError<ActiveSessionDto_Serialize, DesktopError>(__TAURI_INVOKE("new_session")),
-	submitPrompt: (prompt: string, attachments: AttachmentTokenDto[], sessionId: string | null, onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("submit_prompt", { prompt, attachments, sessionId, onEvent })),
+	submitPrompt: (prompt: string, attachments: AttachmentTokenDto[], sessionId: string | null, createNew: boolean | null, onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("submit_prompt", { prompt, attachments, sessionId, createNew, onEvent })),
 	cancelRun: () => typedError<boolean, DesktopError>(__TAURI_INVOKE("cancel_run")),
 	compactSession: (onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("compact_session", { onEvent })),
 	getRunState: () => typedError<RunStateDto_Serialize, DesktopError>(__TAURI_INVOKE("get_run_state")),

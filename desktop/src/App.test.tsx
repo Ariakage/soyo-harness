@@ -2025,6 +2025,9 @@ describe("App Stage 3 runtime integration", () => {
       expect(submittedArgs[0]).toMatchObject({
         prompt: "First lazy prompt",
         sessionId: null,
+        // Draft first prompts must carry createNew so the helper never steers
+        // them into the connection's previously bound session (X-02).
+        createNew: true,
       });
       expect(useAppStore.getState().sessionId).toBe(newSessionId);
     });
@@ -2278,6 +2281,41 @@ describe("App Stage 3 runtime integration", () => {
     await waitFor(() => {
       expect(useAppStore.getState().pendingMode).toBeNull();
       expect(useAppStore.getState().workMode).toBe("work");
+    });
+  });
+
+  it("passes createNew only for draft submissions, never for bound-session prompts", async () => {
+    const submittedArgs: Record<string, unknown>[] = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_bootstrap_state") return sampleBootstrap();
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "submit_prompt") {
+        submittedArgs.push(args ?? {});
+        return {
+          action: "started",
+          session_id: "01930000-0000-7000-8000-000000000001",
+          run_id: "run_cn",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Existing session context/)).toBeTruthy();
+    });
+
+    // A prompt inside an already materialized session must NOT carry
+    // createNew: steering or continuing the bound session is legitimate here.
+    const input = screen.getByLabelText("Prompt input");
+    fireEvent.change(input, { target: { value: "follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(submittedArgs.length).toBe(1);
+    });
+    expect(submittedArgs[0]).toMatchObject({
+      sessionId: "01930000-0000-7000-8000-000000000001",
+      createNew: false,
     });
   });
 });

@@ -71,10 +71,17 @@ pub async fn submit_prompt(
     prompt: String,
     attachments: Vec<AttachmentTokenDto>,
     session_id: Option<String>,
+    create_new: Option<bool>,
     on_event: Channel<DesktopStreamEnvelope>,
 ) -> Result<SubmitPromptResultDto, DesktopError> {
     state
-        .submit_prompt(prompt, attachments, session_id, StreamSink::Tauri(on_event))
+        .submit_prompt(
+            prompt,
+            attachments,
+            session_id,
+            create_new.unwrap_or(false),
+            StreamSink::Tauri(on_event),
+        )
         .await
 }
 

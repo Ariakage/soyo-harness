@@ -191,6 +191,7 @@ impl DesktopState {
         prompt: String,
         attachments: Vec<AttachmentTokenDto>,
         session_id: Option<String>,
+        create_new: bool,
         sink: StreamSink,
     ) -> Result<SubmitPromptResultDto, DesktopError> {
         let (tx, forwarder) = Self::forward_channel(sink);
@@ -202,6 +203,7 @@ impl DesktopState {
                     "prompt": prompt,
                     "attachments": attachments,
                     "session_id": session_id,
+                    "create_new": create_new,
                 }),
                 tx,
             )
