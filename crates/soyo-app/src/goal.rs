@@ -769,13 +769,12 @@ async fn run_delegated_step(
     let attempt = async {
         let persistence = subagent_jobs::open_subagent_persistence(config)?;
         let parent_policy = Policy::new(&goal.workspace, config.permissions.clone())?;
-        let (mut sandbox, _) =
-            config
-                .sandbox
-                .resolve_with_environment(&goal.workspace, config.environment())?;
-        let extra_protected =
-            crate::configure_host_sandbox(config, &goal.workspace, &mut sandbox)
-                .map_err(|error| failure("sandbox_unavailable", &error.to_string()))?;
+        // Capture the full host-protected set into the job's policy snapshot
+        // (`G-05`/`G-06`): the spawning goal runs outside a live parent
+        // runtime, so the piecemeal registrations a session would perform are
+        // recomputed from the same source the merge/diff surfaces use.
+        let extra_protected = crate::host_protected_paths(config, &goal.workspace)
+            .map_err(|error| failure("sandbox_unavailable", &error.to_string()))?;
         let remaining = goal
             .budget
             .max_active_seconds
@@ -1758,12 +1757,28 @@ pub async fn verify_goal_criterion(
 }
 
 /// Resolve an unknown step outcome; retry is never implicit.
+///
+/// When the step was delegated (`D-112`), its persistent child ran with a
+/// fresh session in an isolated copy. Requeuing while that copy still
+/// diverges from its fork baseline would silently adopt the interrupted
+/// generation's unconfirmed side effects (`G-08`), so the operator must first
+/// inspect and merge or discard the child workspace — exactly the gate
+/// `soyo subagent resolve --retry` applies.
 pub async fn resolve_goal_step(
     config: &Config,
     goal_id: GoalId,
     step_id: soyo_core::goal::StepId,
     retry: bool,
 ) -> Result<GoalRecord, BoundaryError> {
+    if retry {
+        let goal = open_goal_store(config)?.load(goal_id).await?;
+        if let Some(step) = goal.steps.iter().find(|step| step.id == step_id)
+            && let Some(subagent_id) = step.subagent_id
+        {
+            crate::subagent_jobs::require_pristine_retry(config, &subagent_id.0.to_string())
+                .await?;
+        }
+    }
     open_goal_store(config)?
         .resolve_unknown_step(goal_id, step_id, retry, timestamp()?)
         .await

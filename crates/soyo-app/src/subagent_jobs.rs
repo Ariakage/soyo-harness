@@ -135,7 +135,12 @@ pub async fn diff(
 ) -> Result<soyo_core::subagent::SubagentDiffReport, BoundaryError> {
     let persistence = open_subagent_persistence(config)?;
     let (task, job) = load_job(config, raw).await?;
-    if job.state(&task) == soyo_core::subagent::SubagentState::Running {
+    // Only genuinely-live states block inspection: a queued job's copy is
+    // about to be written and a running one is being written now. Paused jobs
+    // are inspectable — the worker either never started or already recorded
+    // its exit — because the operator reviewing an interrupted attempt needs
+    // the diff to decide between adoption and reset (`G-07`/`G-08`).
+    if matches!(task.status, TaskStatus::Queued | TaskStatus::Running) {
         return Err(failure(
             "subagent_conflict",
             "cannot inspect diff while the persistent subagent job is queued or running",
@@ -204,9 +209,20 @@ pub async fn merge(
 ) -> Result<MergeReport, BoundaryError> {
     let persistence = open_subagent_persistence(config)?;
     let (task, job) = load_job(config, raw).await?;
+    // Terminal jobs are the normal merge surface. `waiting_unknown` and
+    // `blocked` jobs are also mergeable because that is the operator's only
+    // adoption path for inspected-but-unconfirmed output (`G-08`): the merge
+    // is an explicit act after human review of the diff, never an automatic
+    // replay, and the same three-way conflict detection applies. The copy is
+    // static by then — the attempt's lease expired before the unknown state
+    // was recorded, so no live worker can be writing it.
     if !matches!(
         task.status,
-        TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+        TaskStatus::Completed
+            | TaskStatus::Failed
+            | TaskStatus::Cancelled
+            | TaskStatus::WaitingUnknown
+            | TaskStatus::Blocked
     ) {
         return Err(failure(
             "subagent_conflict",
@@ -360,7 +376,16 @@ pub async fn resolve(
 ) -> Result<SubagentSnapshot, BoundaryError> {
     let persistence = open_subagent_persistence(config)?;
     let task_id = parse_task_id(raw)?;
-    let (task, _) = persistence.load_job(task_id, None).await?;
+    let (task, job) = persistence.load_job(task_id, None).await?;
+    if retry {
+        if job.discarded && job.isolation != SubagentIsolation::ReadOnly {
+            return Err(failure(
+                "subagent_conflict",
+                "the isolated workspace was already merged away or discarded; spawn a new subagent for further work instead of retrying",
+            ));
+        }
+        require_pristine_scratch(config, &persistence, &task, &job)?;
+    }
     let task = persistence
         .store()
         .resolve_unknown(task.id, retry, timestamp()?)
@@ -371,6 +396,98 @@ pub async fn resolve(
             "persistent subagent job payload is missing",
         )
     })?;
+    Ok(job.snapshot(&task))
+}
+
+/// Fail closed unless the job's isolated copy is free of unconfirmed writes.
+/// Read-only and discarded jobs carry no reusable scratch state, so the gate
+/// does not apply to them.
+fn require_pristine_scratch(
+    config: &soyo_core::config::Config,
+    persistence: &SubagentPersistence,
+    task: &TaskRecord,
+    job: &PersistentSubagentJob,
+) -> Result<(), BoundaryError> {
+    if job.isolation == SubagentIsolation::ReadOnly || job.discarded {
+        return Ok(());
+    }
+    let protected = persistent_protected_paths(config, job)?;
+    let limits = subagent_limits(config)?;
+    let workspace = persistence.reopen(task.id, job)?;
+    if workspace.scratch_has_no_unconfirmed_writes(&protected, &limits)? {
+        return Ok(());
+    }
+    Err(failure(
+        "subagent_conflict",
+        "the isolated workspace still holds unconfirmed changes from the interrupted attempt; inspect `soyo subagent diff`, then merge what should be kept or `soyo subagent reset` the copy before retrying",
+    ))
+}
+
+/// `G-08` retry gate shared by `soyo subagent resolve --retry` and the Goal
+/// step resolution path: a delegated child may only be requeued when its
+/// isolated copy carries no unconfirmed writes from the interrupted attempt.
+pub async fn require_pristine_retry(
+    config: &soyo_core::config::Config,
+    raw: &str,
+) -> Result<(), BoundaryError> {
+    let persistence = open_subagent_persistence(config)?;
+    let (task, job) = load_job(config, raw).await?;
+    require_pristine_scratch(config, &persistence, &task, &job)
+}
+
+/// Reset a waiting or blocked job's isolated copy back to the confirmed
+/// parent state.
+///
+/// This is the explicit evidence-destruction act that unblocks `G-08` retry:
+/// the operator chooses between merging the unconfirmed writes into the
+/// parent (conscious adoption) and resetting them away (conscious
+/// abandonment). Neither ever happens implicitly. The reset refuses to run
+/// while any worker could still be live — queued and running jobs may hold
+/// an active lease, and a paused job is only eligible once its interrupted
+/// attempt has actually recorded its unknown outcome (the lineage marker is
+/// the settle proof that no writer remains).
+pub async fn reset_workspace(
+    config: &soyo_core::config::Config,
+    raw: &str,
+) -> Result<SubagentSnapshot, BoundaryError> {
+    let persistence = open_subagent_persistence(config)?;
+    let (task, job) = load_job(config, raw).await?;
+    let paused_settled = task.status == TaskStatus::Paused
+        && task
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.code == "task_outcome_unknown");
+    if !matches!(
+        task.status,
+        TaskStatus::WaitingUnknown | TaskStatus::Blocked
+    ) && !paused_settled
+    {
+        return Err(failure(
+            "invalid_task_state",
+            "only a job waiting for resolution, blocked for external input, or settled after an interrupted pause can have its workspace reset",
+        ));
+    }
+    if job.isolation == SubagentIsolation::ReadOnly {
+        return Err(failure(
+            "invalid_args",
+            "read_only subagents have no isolated workspace to reset",
+        ));
+    }
+    if job.discarded {
+        return Err(failure(
+            "subagent_conflict",
+            "subagent workspace was discarded",
+        ));
+    }
+    let protected = persistent_protected_paths(config, &job)?;
+    let limits = subagent_limits(config)?;
+    let workspace = persistence.reopen(task.id, &job)?;
+    let manifest = workspace.reset_to_parent_state(&protected, &limits)?;
+    // Persist the replacement baseline only after the copy converged: a crash
+    // before this point leaves the old baseline in place, and the retry gate
+    // stays closed because the copy no longer matches it — never the reverse.
+    persistence.replace_baseline(task.id, &job, &manifest)?;
+    let (task, job) = persistence.load_job(task.id, None).await?;
     Ok(job.snapshot(&task))
 }
 

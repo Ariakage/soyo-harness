@@ -377,6 +377,7 @@ fn subagent_job(parent: SessionId, workspace: PathBuf) -> crate::subagent::Persi
         tool_calls: 0,
         merged: false,
         discarded: false,
+        policy_snapshot: None,
     }
 }
 

@@ -281,3 +281,118 @@ path_glob = "{}/src/**"
         Decision::Deny
     );
 }
+
+#[test]
+fn unconfirmed_write_detection_and_parent_state_reset_cover_zombie_writes() {
+    // `G-08` primitives: divergence from the fork baseline is unconfirmed
+    // unless it matches the parent's current state, and the reset re-forks
+    // the copy onto the confirmed parent state — deleting zombie additions,
+    // restoring modified or deleted files, and tracking parent drift.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "v1\n").unwrap();
+    fs::write(dir.path().join("empty.txt"), "").unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+
+    // A fresh fork carries no unconfirmed writes.
+    assert!(ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+
+    // Added, modified, and deleted files are all unconfirmed divergences —
+    // including the empty-file edge a digest-only comparison cannot see.
+    fs::write(ws.child_dir.join("notes.txt"), "v2\n").unwrap();
+    assert!(!ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+
+    // Once the parent holds exactly the child's content, the divergence is
+    // confirmed — this is the adoption path, and the gate must open for it.
+    fs::write(dir.path().join("notes.txt"), "v2\n").unwrap();
+    assert!(ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+
+    // A zombie addition the parent never heard of stays unconfirmed.
+    fs::write(ws.child_dir.join("added.txt"), "zombie\n").unwrap();
+    assert!(!ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+
+    // The reset re-forks the copy onto the confirmed parent state: zombie
+    // additions vanish, modified content becomes the parent's, and files the
+    // parent created after the fork enter the copy like a fresh fork.
+    fs::write(ws.child_dir.join("src/lib.rs"), "pub fn b() {}\n").unwrap();
+    fs::write(dir.path().join("notes.txt"), "parent moved on\n").unwrap();
+    fs::write(dir.path().join("late.txt"), "created after fork\n").unwrap();
+    let new_baseline = ws.reset_to_parent_state(&[], &limits).unwrap();
+    assert!(!ws.child_dir.join("added.txt").exists());
+    assert_eq!(
+        fs::read_to_string(ws.child_dir.join("notes.txt")).unwrap(),
+        "parent moved on\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.child_dir.join("src/lib.rs")).unwrap(),
+        "pub fn a() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.child_dir.join("late.txt")).unwrap(),
+        "created after fork\n"
+    );
+    assert!(new_baseline.contains_key("late.txt"));
+    assert!(ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+    // The replacement baseline differs from the fork baseline where the
+    // parent drifted, and convergence is byte-exact including empty files.
+    assert_eq!(
+        fs::metadata(ws.child_dir.join("empty.txt")).unwrap().len(),
+        0
+    );
+
+    // A baseline file the child deleted is unconfirmed while the parent
+    // still holds it — phantom deletions must not be adoptable.
+    fs::remove_file(ws.child_dir.join("src/lib.rs")).unwrap();
+    assert!(!ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+    // It becomes confirmed only when the parent no longer holds the file.
+    fs::remove_file(dir.path().join("src/lib.rs")).unwrap();
+    assert!(ws.scratch_has_no_unconfirmed_writes(&[], &limits).unwrap());
+
+    let outer = ws.outer_dir.clone().unwrap();
+    let _ = fs::remove_dir_all(&outer);
+}
+
+#[test]
+fn merge_targets_reject_project_control_paths_even_when_absent() {
+    // `G-05` at the merge machinery layer: `.soyo/local` inside the parent
+    // workspace is refused as a merge target whether or not the directory
+    // exists there — operator and goal merges bypass policy evaluation, so
+    // the guard must live in the workspace layer itself.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "v1\n").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+
+    let planted = ws.child_dir.join(".soyo/local/config.toml");
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::write(&planted, "hijack = true\n").unwrap();
+    fs::write(ws.child_dir.join("notes.txt"), "v2\n").unwrap();
+
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let err = ws
+        .merge_into_parent(None, std::slice::from_ref(&root_canon), &[], &limits)
+        .unwrap_err();
+    assert_eq!(err.code(), error_codes::PATH_DENIED);
+    assert!(!dir.path().join(".soyo/local/config.toml").exists());
+
+    // A selective merge that excludes the poisoned path still applies.
+    let applied = ws
+        .merge_into_parent(
+            Some(&["notes.txt".into()]),
+            std::slice::from_ref(&root_canon),
+            &[],
+            &limits,
+        )
+        .unwrap();
+    assert!(matches!(applied, workspace::MergeOutcome::Applied(_)));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+        "v2\n"
+    );
+
+    let outer = ws.outer_dir.clone().unwrap();
+    ws.cleanup().unwrap();
+    assert!(!outer.exists());
+}

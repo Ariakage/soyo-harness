@@ -1739,7 +1739,11 @@ impl SubagentSupervisor {
                 format!("unknown subagent `{}`", args.subagent_id),
             ));
         };
-        if job.state(&task) == SubagentState::Running {
+        // Only genuinely-live states block inspection, matching the operator
+        // surface: a paused job's worker either never started or already
+        // recorded its exit, and reviewing the interrupted attempt's copy is
+        // exactly what the operator needs for the adopt-or-reset decision.
+        if matches!(task.status, TaskStatus::Queued | TaskStatus::Running) {
             return Err(failure(
                 error_codes::SUBAGENT_CONFLICT,
                 "cannot inspect diff while the persistent subagent job is queued or running",
@@ -2168,9 +2172,17 @@ fn prepare_persistent_merge(
     protected_paths: &[PathBuf],
     limits: &SubagentLimits,
 ) -> Result<PreparedSubagentMerge, BoundaryError> {
+    // Terminal jobs are the normal merge surface; `waiting_unknown` and
+    // `blocked` jobs are mergeable because an explicit merge after human
+    // review of the diff is the only adoption path for unconfirmed output
+    // (`G-08`) — never an automatic replay.
     if !matches!(
         task.status,
-        TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+        TaskStatus::Completed
+            | TaskStatus::Failed
+            | TaskStatus::Cancelled
+            | TaskStatus::WaitingUnknown
+            | TaskStatus::Blocked
     ) {
         return Err(failure(
             error_codes::SUBAGENT_CONFLICT,

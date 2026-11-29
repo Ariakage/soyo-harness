@@ -63,13 +63,29 @@ pub enum SubagentAction {
         #[arg(long)]
         discard: bool,
     },
-    /// Resolve a job waiting on an unknown outcome. Retry is never implicit.
+    /// Pause a queued or running persistent subagent. A running worker stops
+    /// at the next model or tool boundary; if its outcome was never recorded
+    /// the job cannot be resumed — only resolved explicitly or cancelled.
+    Pause { subagent_id: String },
+    /// Requeue a cleanly paused persistent subagent. Interrupted attempts
+    /// whose outcome is unknown refuse to resume.
+    Resume { subagent_id: String },
+    /// Resolve a job waiting on an unknown outcome (including a paused job
+    /// whose interrupted attempt was never recorded). Retry is never implicit.
     Resolve {
         subagent_id: String,
         /// Requeue for a fresh attempt; omit to block for external input.
+        /// Refused while the isolated copy still holds unconfirmed writes:
+        /// inspect `diff`, merge what should be kept, or `reset` the copy
+        /// back to the confirmed parent state first.
         #[arg(long)]
         retry: bool,
     },
+    /// Reset the isolated copy of a waiting, blocked, or settled-paused job
+    /// back to the current confirmed parent state, abandoning whatever the
+    /// interrupted attempt wrote. This is the explicit counterpart to merging
+    /// those writes into the parent.
+    Reset { subagent_id: String },
     /// Drive exactly one queued persistent-subagent attempt.
     Continue {
         subagent_id: String,
@@ -262,8 +278,26 @@ pub async fn run(action: &SubagentAction, cli: &Cli, config: &Config) -> Result<
             print_value(config, &value, || snapshot_text(&snapshot));
             Ok(0)
         }
+        SubagentAction::Pause { subagent_id } => {
+            let snapshot = subagent_jobs::pause(config, subagent_id).await?;
+            let value = json!({"schema_version": 1, "data": {"subagent": snapshot.clone()}});
+            print_value(config, &value, || snapshot_text(&snapshot));
+            Ok(0)
+        }
+        SubagentAction::Resume { subagent_id } => {
+            let snapshot = subagent_jobs::resume(config, subagent_id).await?;
+            let value = json!({"schema_version": 1, "data": {"subagent": snapshot.clone()}});
+            print_value(config, &value, || snapshot_text(&snapshot));
+            Ok(0)
+        }
         SubagentAction::Resolve { subagent_id, retry } => {
             let snapshot = subagent_jobs::resolve(config, subagent_id, *retry).await?;
+            let value = json!({"schema_version": 1, "data": {"subagent": snapshot.clone()}});
+            print_value(config, &value, || snapshot_text(&snapshot));
+            Ok(0)
+        }
+        SubagentAction::Reset { subagent_id } => {
+            let snapshot = subagent_jobs::reset_workspace(config, subagent_id).await?;
             let value = json!({"schema_version": 1, "data": {"subagent": snapshot.clone()}});
             print_value(config, &value, || snapshot_text(&snapshot));
             Ok(0)

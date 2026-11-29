@@ -445,6 +445,19 @@ fn scan_workspace_manifest(
     Ok(manifest)
 }
 
+/// Byte-level manifest equivalence: SHA-256 equality alone cannot distinguish
+/// "file absent" from "file present but empty" when only digests are compared,
+/// so the entry itself (presence, mode, size) must match exactly.
+fn manifests_equivalent(
+    base: &BTreeMap<String, BaseFileEntry>,
+    current: &BTreeMap<String, BaseFileEntry>,
+) -> bool {
+    base.len() == current.len()
+        && base
+            .iter()
+            .all(|(rel, entry)| current.get(rel) == Some(entry))
+}
+
 fn copy_directory_workspace(
     parent_workspace: &Path,
     child_dir: &Path,
@@ -938,6 +951,187 @@ impl IsolatedWorkspace {
             self.outer_dir.as_deref(),
             &self.child_dir,
         )
+    }
+
+    /// Whether the copy still matches the state any fresh generation may
+    /// legitimately see. A file is clean when it is byte-identical to the
+    /// fork baseline (the child never touched it) **or** byte-identical to
+    /// what the parent workspace currently holds for it (its content is
+    /// confirmed host state — either it always was, or the operator already
+    /// adopted it through an explicit merge). Anything else is an
+    /// unconfirmed divergence: content the interrupted generation wrote and
+    /// nothing has accounted for (`G-08`).
+    ///
+    /// Deletions are divergences too: a baseline file missing from the copy
+    /// is only clean when the parent no longer holds it either, because
+    /// merging a phantom deletion would silently adopt it. Confirmation
+    /// compares content digests and presence only; mode-only drift never
+    /// merges (content-equal targets are skipped as `unchanged`), so it does
+    /// not gate the retry.
+    pub fn scratch_has_no_unconfirmed_writes(
+        &self,
+        protected_paths: &[PathBuf],
+        limits: &SubagentLimits,
+    ) -> Result<bool, BoundaryError> {
+        if self.kind == WorkspaceIsolationKind::ReadOnly {
+            return Ok(true);
+        }
+        // The copy scan never honors gitignore rules: ignored files never
+        // enter a fork, so ignored content inside the copy is child-created
+        // state the next generation would silently inherit — exactly what the
+        // gate exists to prevent (`G-08`).
+        let current = scan_workspace_manifest(&self.child_dir, protected_paths, false, limits)?;
+        let mut all_paths = BTreeSet::new();
+        all_paths.extend(self.base_manifest.keys().cloned());
+        all_paths.extend(current.keys().cloned());
+        for rel in all_paths {
+            let base = self.base_manifest.get(&rel);
+            let copy = current.get(&rel);
+            if base == copy {
+                continue;
+            }
+            let rel_path = validate_relative_workspace_path(&rel)?;
+            let parent_sha = inspect_parent_sha256(
+                &self.parent_workspace,
+                &rel_path,
+                limits.max_workspace_bytes,
+            )?;
+            if copy.map(|entry| entry.sha256.as_str()) == parent_sha.as_deref() {
+                continue;
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Rewrite the copy so it mirrors the parent workspace's current
+    /// confirmed state exactly — what a fresh fork right now would produce —
+    /// and return the replacement baseline manifest for the new generation.
+    ///
+    /// This is the explicit evidence-abandoning counterpart to adoption
+    /// (`G-08`): whatever the interrupted generation wrote is removed, and
+    /// the retried child starts from the confirmed parent state. Protected
+    /// host paths never enter the copy, exactly like at fork time.
+    ///
+    /// The new baseline manifest is returned rather than persisted because
+    /// the copy and the baseline must not diverge if the process dies
+    /// mid-reset: the caller writes it atomically into the job directory
+    /// **after** the copy converges, and any crash before that simply leaves
+    /// the retry gate closed.
+    pub fn reset_to_parent_state(
+        &self,
+        protected_paths: &[PathBuf],
+        limits: &SubagentLimits,
+    ) -> Result<BTreeMap<String, BaseFileEntry>, BoundaryError> {
+        if self.kind == WorkspaceIsolationKind::ReadOnly {
+            return Err(failure(
+                error_codes::INVALID_ARGS,
+                "read_only subagent workspaces cannot be reset",
+            ));
+        }
+        let respect_gitignore = self.kind == WorkspaceIsolationKind::GitWorktree;
+        // The parent scan uses the same gitignore posture this copy kind had
+        // at fork time, so ignored files that legitimately entered a
+        // directory copy are preserved rather than treated as zombie writes.
+        // The copy scan always ignores gitignore rules: ignored files never
+        // enter a git worktree fork, so any ignored content inside the copy
+        // is child-created by definition and must not survive the reset into
+        // the next generation — merge invisibility must not become a zombie
+        // shelter.
+        let parent_manifest = scan_workspace_manifest(
+            &self.parent_workspace,
+            protected_paths,
+            respect_gitignore,
+            limits,
+        )?;
+        let current = scan_workspace_manifest(&self.child_dir, protected_paths, false, limits)?;
+        // Stage every mutation before applying any: contents are read into
+        // memory bounded by the per-file limit, so a crash mid-reset leaves
+        // partial state that fails the convergence verification instead of
+        // silently passing as clean.
+        struct StagedWrite {
+            rel_path: PathBuf,
+            data: Vec<u8>,
+            mode: u32,
+        }
+        let mut writes = Vec::new();
+        let mut deletes = Vec::new();
+        for (rel, entry) in &parent_manifest {
+            if current.get(rel) == Some(entry) {
+                continue;
+            }
+            let rel_path = validate_relative_workspace_path(rel)?;
+            check_no_symlinks_under(&self.parent_workspace, &rel_path)?;
+            let source = self.parent_workspace.join(&rel_path);
+            let (data, verified) = read_regular_file_bounded(&source, limits.max_workspace_bytes)?;
+            if verified.sha256 != entry.sha256 {
+                return Err(failure(
+                    error_codes::CONFLICT,
+                    format!("parent file {rel} changed while the reset was being prepared"),
+                ));
+            }
+            writes.push(StagedWrite {
+                rel_path,
+                data,
+                mode: entry.mode,
+            });
+        }
+        for (rel, entry) in &current {
+            if parent_manifest.get(rel) == Some(entry) {
+                continue;
+            }
+            deletes.push(validate_relative_workspace_path(rel)?);
+        }
+        for rel_path in &deletes {
+            check_no_symlinks_under(&self.child_dir, rel_path)?;
+            let target = self.child_dir.join(rel_path);
+            match fs::symlink_metadata(&target) {
+                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+                    fs::remove_file(&target).map_err(|err| {
+                        failure(
+                            error_codes::SUBAGENT_WORKSPACE_ERROR,
+                            format!(
+                                "cannot remove {} from the child workspace: {err}",
+                                rel_path.display()
+                            ),
+                        )
+                    })?;
+                }
+                Ok(_) => {
+                    return Err(failure(
+                        error_codes::PATH_DENIED,
+                        "child workspace holds a non-regular file",
+                    ));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(failure(
+                        error_codes::SUBAGENT_WORKSPACE_ERROR,
+                        format!(
+                            "cannot inspect {} in the child workspace: {err}",
+                            rel_path.display()
+                        ),
+                    ));
+                }
+            }
+        }
+        for write in &writes {
+            check_no_symlinks_under(&self.child_dir, &write.rel_path)?;
+            let target = self.child_dir.join(&write.rel_path);
+            atomic_write_file(&target, &write.data, write.mode)?;
+        }
+        // Verify convergence: the copy must now be byte-identical to the
+        // parent-derived manifest, or the reset failed somewhere observable.
+        // The scan posture matches the delete pass so a zombie file hidden
+        // from the kind-appropriate scan can never masquerade as convergence.
+        let after = scan_workspace_manifest(&self.child_dir, protected_paths, false, limits)?;
+        if !manifests_equivalent(&parent_manifest, &after) {
+            return Err(failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "child workspace did not converge to the confirmed parent state",
+            ));
+        }
+        Ok(parent_manifest)
     }
 
     /// Derive a non-escalating `SandboxPolicy` for the child subagent.

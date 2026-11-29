@@ -194,11 +194,10 @@ impl PersistentSubagentJob {
             return SubagentState::Discarded;
         }
         match task.status {
-            TaskStatus::Queued | TaskStatus::Running | TaskStatus::Paused => SubagentState::Running,
-            TaskStatus::Blocked | TaskStatus::WaitingUnknown => SubagentState::NeedsConfirmation,
             TaskStatus::Completed => SubagentState::Completed,
             TaskStatus::Failed => SubagentState::Failed,
             TaskStatus::Cancelled => SubagentState::Cancelled,
+            _ => unreachable!("non-terminal statuses are handled above"),
         }
     }
 
@@ -354,43 +353,44 @@ impl SubagentPersistence {
         workspace: &IsolatedWorkspace,
     ) -> Result<PathBuf, BoundaryError> {
         let path = job_dir.join(BASELINE_FILE);
-        let encoded = serde_json::to_vec(&workspace.base_manifest).map_err(|_| {
+        write_baseline_file(&path, &workspace.base_manifest, true)?;
+        Ok(path)
+    }
+
+    /// Atomically replace the baseline manifest after an operator-approved
+    /// workspace reset (`G-08`). The rewrite is a temp-file + fsync + rename
+    /// inside the same job directory, so a crash mid-reset leaves either the
+    /// old baseline or the new one — never a torn file. The path identity is
+    /// pinned inside the job's own directory before any write.
+    pub fn replace_baseline(
+        &self,
+        task_id: TaskId,
+        job: &PersistentSubagentJob,
+        manifest: &BTreeMap<String, BaseFileEntry>,
+    ) -> Result<PathBuf, BoundaryError> {
+        let path = job.baseline_path.as_ref().ok_or_else(|| {
             failure(
                 error_codes::SUBAGENT_WORKSPACE_ERROR,
-                "persistent subagent baseline cannot be encoded",
+                "persistent subagent baseline is missing",
             )
         })?;
-        if encoded.len() as u64 > MAX_BASELINE_BYTES {
+        let job_dir = fs::canonicalize(self.root.join(task_id.0.to_string())).map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent job directory is unavailable",
+            )
+        })?;
+        let parent = path
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok());
+        if parent.as_deref() != Some(job_dir.as_path()) || path.file_name().is_none() {
             return Err(failure(
-                error_codes::SUBAGENT_LIMIT,
-                "persistent subagent baseline exceeds its byte limit",
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline escaped its job directory",
             ));
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .map_err(|_| {
-                failure(
-                    error_codes::SUBAGENT_WORKSPACE_ERROR,
-                    "persistent subagent baseline cannot be created",
-                )
-            })?;
-        file.write_all(&encoded).map_err(|_| {
-            failure(
-                error_codes::SUBAGENT_WORKSPACE_ERROR,
-                "persistent subagent baseline cannot be written",
-            )
-        })?;
-        file.sync_all().map_err(|_| {
-            failure(
-                error_codes::SUBAGENT_WORKSPACE_ERROR,
-                "persistent subagent baseline cannot be synchronized",
-            )
-        })?;
-        Ok(path)
+        write_baseline_file(path, manifest, false)?;
+        Ok(path.clone())
     }
 
     /// Load one persistent job, scoped to its expected parent session when one
@@ -600,6 +600,109 @@ impl SubagentPersistence {
             base_manifest: manifest,
         })
     }
+}
+
+/// Write one baseline manifest into `path` with mode 0600, either as a
+/// create-new fork-time write or an atomic temp+rename replacement.
+fn write_baseline_file(
+    path: &Path,
+    manifest: &BTreeMap<String, BaseFileEntry>,
+    create_new: bool,
+) -> Result<(), BoundaryError> {
+    let encoded = serde_json::to_vec(manifest).map_err(|_| {
+        failure(
+            error_codes::SUBAGENT_WORKSPACE_ERROR,
+            "persistent subagent baseline cannot be encoded",
+        )
+    })?;
+    if encoded.len() as u64 > MAX_BASELINE_BYTES {
+        return Err(failure(
+            error_codes::SUBAGENT_LIMIT,
+            "persistent subagent baseline exceeds its byte limit",
+        ));
+    }
+    if create_new {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| {
+                failure(
+                    error_codes::SUBAGENT_WORKSPACE_ERROR,
+                    "persistent subagent baseline cannot be created",
+                )
+            })?;
+        file.write_all(&encoded).map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline cannot be written",
+            )
+        })?;
+        file.sync_all().map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline cannot be synchronized",
+            )
+        })?;
+        return Ok(());
+    }
+    let parent = path.parent().ok_or_else(|| {
+        failure(
+            error_codes::SUBAGENT_WORKSPACE_ERROR,
+            "persistent subagent baseline has no parent directory",
+        )
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline name is invalid",
+            )
+        })?;
+    let tmp = parent.join(format!(".{name}.rewrite"));
+    let written = (|| -> Result<(), BoundaryError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+            .map_err(|_| {
+                failure(
+                    error_codes::SUBAGENT_WORKSPACE_ERROR,
+                    "persistent subagent baseline cannot be staged",
+                )
+            })?;
+        file.write_all(&encoded).map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline cannot be written",
+            )
+        })?;
+        file.sync_all().map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline cannot be synchronized",
+            )
+        })?;
+        drop(file);
+        fs::rename(&tmp, path).map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "persistent subagent baseline cannot be committed",
+            )
+        })?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn read_baseline(path: &Path) -> Result<BTreeMap<String, BaseFileEntry>, BoundaryError> {
