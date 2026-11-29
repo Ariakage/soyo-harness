@@ -722,6 +722,25 @@ impl HostService {
         page: Option<u32>,
         include_archived: bool,
     ) -> Result<SessionPageDto, DesktopError> {
+        // The legacy boolean widens the page to active+archived rows; exact
+        // filtering is the three-state `archived_filter` variant below.
+        self.list_sessions_page_filtered(
+            page,
+            if include_archived { None } else { Some(false) },
+        )
+        .await
+    }
+
+    /// Paginated session listing with the storage layer's three-state
+    /// archived filter: `Some(false)` active only, `Some(true)` archived only,
+    /// `None` both. Server-side filtering keeps page sizes and the client's
+    /// next-page signal consistent — narrowing after the fact leaves sparse
+    /// pages and wrong pagination in views that want one class of rows.
+    pub async fn list_sessions_page_filtered(
+        &self,
+        page: Option<u32>,
+        archived_filter: Option<bool>,
+    ) -> Result<SessionPageDto, DesktopError> {
         let page_num = page.unwrap_or(1).max(1);
         let offset = u64::from(page_num - 1) * SESSIONS_PAGE_SIZE;
         let cfg = self.require_config().await?;
@@ -731,7 +750,6 @@ impl HostService {
         })
         .await
         .map_err(|err| DesktopError::from_boundary(&err, &secrets))?;
-        let archived_filter = if include_archived { None } else { Some(false) };
         let summaries = store
             .list_sessions(offset, SESSIONS_PAGE_SIZE, archived_filter)
             .await

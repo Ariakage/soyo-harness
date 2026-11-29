@@ -159,12 +159,29 @@ impl DesktopState {
         &self,
         page: Option<u32>,
         include_archived: bool,
+        archived_filter: Option<bool>,
     ) -> Result<SessionPageDto, DesktopError> {
-        self.call_rpc(
-            "list_sessions_page",
-            &json!({ "page": page, "include_archived": include_archived }),
-        )
-        .await
+        // `archived_filter` selects one exact row class: `Some(true)` archived
+        // only, `Some(false)` active only. When the caller wants both classes
+        // it passes `None` here plus `include_archived: true`, which the
+        // legacy widening path already expresses exactly — so the helper
+        // never needs a third filter state over the wire.
+        match archived_filter {
+            Some(filter) => {
+                self.call_rpc(
+                    "list_sessions_page",
+                    &json!({ "page": page, "archived_filter": filter }),
+                )
+                .await
+            }
+            None => {
+                self.call_rpc(
+                    "list_sessions_page",
+                    &json!({ "page": page, "include_archived": include_archived }),
+                )
+                .await
+            }
+        }
     }
 
     pub async fn archive_session(&self, session_id: &str) -> Result<(), DesktopError> {

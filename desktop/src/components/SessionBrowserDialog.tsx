@@ -52,14 +52,26 @@ export function SessionBrowserDialog({
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const unarchiveSession = useAppStore((s) => s.unarchiveSession);
 
-  // `visibilityFilter` drives both the RPC (`include_archived` widens the
-  // page to active+archived rows) and the client-side narrowing below.
+  // `visibilityFilter` maps to the helper's exact row-class filter so every
+  // page arrives pre-filtered: `active` and `archived` use `archivedFilter`
+  // (`false`/`true` respectively), while `all` is the legacy widening path
+  // (`includeArchived: true` = both classes, which is exactly what the
+  // unfiltered view wants). Filtering in SQL keeps the page size and the
+  // next-page signal truthful — client-side narrowing used to leave sparse
+  // pages and a next-page button keyed off pre-filter row counts.
   useEffect(() => {
     if (!open) return;
     let mounted = true;
     setLoading(true);
+    const includeArchived = visibilityFilter === "all" ? true : null;
+    const archivedFilter =
+      visibilityFilter === "archived"
+        ? true
+        : visibilityFilter === "active"
+          ? false
+          : null;
     commands
-      .listSessions(page, visibilityFilter === "active" ? null : true)
+      .listSessions(page, includeArchived, archivedFilter)
       .then((res) => {
         if (mounted && res.status === "ok") {
           setItems(res.data.items);
@@ -122,6 +134,9 @@ export function SessionBrowserDialog({
       return false;
     }
     const isArchived = item.archived_at != null;
+    // Visibility narrowing stays as a defensive no-op: the server now
+    // pre-filters every page, but a row archived/restored in another window
+    // mid-page-load must never leak into the wrong view.
     if (visibilityFilter === "active" && isArchived) return false;
     if (visibilityFilter === "archived" && !isArchived) return false;
     if (statusFilter === "all") return true;

@@ -17,9 +17,14 @@ pub async fn list_sessions(
     state: State<'_, DesktopState>,
     page: Option<u32>,
     include_archived: Option<bool>,
+    archived_filter: Option<bool>,
 ) -> Result<SessionPageDto, DesktopError> {
     state
-        .list_sessions_page(page, include_archived.unwrap_or(false))
+        .list_sessions_page(
+            page,
+            include_archived.unwrap_or(false),
+            archived_filter,
+        )
         .await
 }
 

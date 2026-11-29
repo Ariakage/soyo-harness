@@ -841,10 +841,13 @@ export function installBrowserPreviewMock(): boolean {
     switch (cmd) {
       case "list_sessions": {
         const payload = args as
-          | { page?: number; includeArchived?: boolean | null }
+          | {
+              page?: number;
+              includeArchived?: boolean | null;
+              archivedFilter?: boolean | null;
+            }
           | undefined;
         const page = payload?.page ?? 1;
-        const includeArchived = payload?.includeArchived === true;
         const createdItems: SessionItemDto_Serialize[] = [
           ...createdSessions.values(),
         ].map((session) => ({
@@ -860,11 +863,20 @@ export function installBrowserPreviewMock(): boolean {
           ...createdItems,
           ...samplePage.items,
         ];
+        // Mirror the helper's precedence: `archivedFilter` (exact row class)
+        // wins over the legacy `includeArchived` widening boolean.
+        let items = all;
+        if (payload?.archivedFilter === true) {
+          items = all.filter((item) => item.archived_at != null);
+        } else if (
+          payload?.archivedFilter === false ||
+          (payload?.archivedFilter == null && payload?.includeArchived !== true)
+        ) {
+          items = all.filter((item) => item.archived_at == null);
+        }
         return {
           ...samplePage,
-          items: includeArchived
-            ? all
-            : all.filter((item) => item.archived_at == null),
+          items,
           page: page ?? 1,
         };
       }

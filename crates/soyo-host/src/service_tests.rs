@@ -1776,4 +1776,75 @@ scopes = ["docs:read"]
     }
 
 
+    /// X-04 regression: the exact three-state filter returns only the
+    /// requested row class — an archived-only page never mixes active rows
+    /// into the count the client paginates by.
+    #[tokio::test]
+    async fn list_sessions_page_filtered_returns_exact_row_classes() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["pagination".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        // Create two sessions through prompt submission.
+        let mut ids = Vec::new();
+        for prompt in ["first session", "second session"] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let res = state
+                .submit_prompt(
+                    SubmitPromptParams {
+                        prompt: prompt.into(),
+                        session_id: None,
+                        create_new: true,
+                        ..SubmitPromptParams::default()
+                    },
+                    StreamSink::Mpsc(tx),
+                )
+                .await
+                .unwrap();
+            ids.push(res.session_id.clone());
+            while let Some(env) = rx.recv().await {
+                if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                    break;
+                }
+            }
+        }
+        for id in &ids {
+            state.release_session_for(0, Some(id.as_str())).await.unwrap();
+        }
+        // Archive exactly one of them.
+        state.set_session_archived(&ids[0], true).await.unwrap();
+
+        // `Some(true)`: archived rows only — the active session never leaks in.
+        let archived_page = state
+            .list_sessions_page_filtered(Some(1), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(archived_page.items.len(), 1);
+        assert_eq!(archived_page.items[0].id, ids[0]);
+        assert!(archived_page.items[0].archived_at.is_some());
+
+        // `Some(false)`: active rows only — the archived row is excluded
+        // server-side, so a sparse archive population cannot produce the
+        // near-empty pages client-side narrowing used to yield.
+        let active_page = state
+            .list_sessions_page_filtered(Some(1), Some(false))
+            .await
+            .unwrap();
+        assert_eq!(active_page.items.len(), 1);
+        assert_eq!(active_page.items[0].id, ids[1]);
+
+        // `None`: both classes, matching the legacy widening semantics.
+        let all_page = state
+            .list_sessions_page_filtered(Some(1), None)
+            .await
+            .unwrap();
+        assert_eq!(all_page.items.len(), 2);
+    }
+
 }

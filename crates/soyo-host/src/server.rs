@@ -630,13 +630,31 @@ async fn dispatch(
             let page = param_opt(&params, "page")
                 .and_then(Value::as_u64)
                 .map(|v| v as u32);
-            let include_archived = param_opt(&params, "include_archived")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            service
-                .list_sessions_page(page, include_archived)
-                .await
-                .and_then(ok)
+            // `archived_filter` selects one exact row class (`true` archived
+            // only, `false` active only) and wins when present. Without it
+            // the legacy `include_archived` boolean applies: `true` widens to
+            // both classes, missing/`false` stays active-only — exactly the
+            // pre-filter wire semantics, so older clients are unaffected.
+            let filter: Option<Option<bool>> = match param_opt(&params, "archived_filter") {
+                Some(Value::Bool(b)) => Some(Some(*b)),
+                Some(_) => None,
+                None => {
+                    let include_archived = param_opt(&params, "include_archived")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if include_archived { Some(None) } else { Some(Some(false)) }
+                }
+            };
+            match filter {
+                Some(f) => service
+                    .list_sessions_page_filtered(page, f)
+                    .await
+                    .and_then(ok),
+                None => Err(DesktopError::new(
+                    "invalid_params",
+                    "Param 'archived_filter' must be a boolean when present",
+                )),
+            }
         }
         "archive_session" => {
             let r = async {

@@ -694,7 +694,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           const [bootRes, listRes] = await Promise.all([
             commands.getBootstrapState(),
-            commands.listSessions(1, null),
+            commands.listSessions(1, null, null),
           ]);
           if (bootRes.status === "ok") {
             get().applyBootstrap(bootRes.data);
@@ -795,7 +795,7 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const [bootRes, listRes, nameRes, prefsRes] = await Promise.all([
           commands.getBootstrapState(),
-          commands.listSessions(1, null),
+          commands.listSessions(1, null, null),
           commands.getUserName(),
           commands.getDesktopPrefs(),
         ]);
@@ -863,7 +863,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     refreshSessions: async (page = 1) => {
       try {
-        const res = await commands.listSessions(page, null);
+        const res = await commands.listSessions(page, null, null);
         if (res.status === "ok") {
           set({ recentSessions: res.data.items });
         }
