@@ -2265,10 +2265,12 @@ mod credential_injection_tests {
         let workspace = tempfile::tempdir().unwrap();
         let (_directory, store, reference, _scope) = store();
         let local = local(reference);
-        let mut settings = Settings::default();
-        settings.credentials = Some(store);
-        // No `grant-list`, no persisted grant: only the host configuration.
-        settings.credential_grants = vec![grant_config(reference, "local", &[])];
+        let settings = Settings {
+            credentials: Some(store),
+            // No `grant-list`, no persisted grant: only the host configuration.
+            credential_grants: vec![grant_config(reference, "local", &[])],
+            ..Settings::default()
+        };
         let environment = inject(&settings, &local, workspace.path()).unwrap();
         assert_eq!(
             environment
@@ -2283,9 +2285,10 @@ mod credential_injection_tests {
         let workspace = tempfile::tempdir().unwrap();
         let (_directory, store, reference, _scope) = store();
         let local = local(reference);
-        let mut settings = Settings::default();
-        settings.credentials = Some(store.clone());
-        settings.credential_grants = Vec::new();
+        let settings = Settings {
+            credentials: Some(store.clone()),
+            ..Settings::default()
+        };
         let denied = inject(&settings, &local, workspace.path()).unwrap_err();
         assert_eq!(denied.0.code, "credential_grant_denied");
 
@@ -2317,8 +2320,10 @@ mod credential_injection_tests {
         let workspace = tempfile::tempdir().unwrap();
         let (_directory, store, reference, _scope) = store();
         let local = local(reference);
-        let mut settings = Settings::default();
-        settings.credentials = Some(store);
+        let mut settings = Settings {
+            credentials: Some(store),
+            ..Settings::default()
+        };
 
         // Wrong server id: the config grant must not authorize.
         settings.credential_grants = vec![grant_config(reference, "other", &[])];
