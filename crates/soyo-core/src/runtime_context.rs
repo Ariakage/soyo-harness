@@ -244,23 +244,32 @@ impl ProjectedMediaCounter<'_> {
         let file_text = self.file_text.cloned();
         let owned_history = history.to_vec();
         let snapshot = self.snapshot.clone();
-        tokio::task::spawn_blocking(move || {
-            let media = crate::media::load_history(
+        let prepared = tokio::task::spawn_blocking(move || {
+            crate::media::load_history(
                 &owned_history,
                 store.as_ref(),
                 session_id,
                 capabilities,
                 file_text.as_ref(),
-            )?;
-            let mut slot = snapshot
-                .lock()
-                .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
-            *slot = Some((references, std::sync::Arc::new(media)));
-            Ok::<(), BoundaryError>(())
+            )
         })
         .await
-        .map_err(|_| error("media_unavailable", "Media projection worker failed"))??;
-        Ok(())
+        .map_err(|_| error("media_unavailable", "Media projection worker failed"))?;
+        match prepared {
+            Ok(media) => {
+                let mut slot = self
+                    .snapshot
+                    .lock()
+                    .map_err(|_| error("media_unavailable", "Media snapshot lock failed"))?;
+                *slot = Some((references, std::sync::Arc::new(media)));
+                Ok(())
+            }
+            // This history may still carry references that checkpoint
+            // compaction is about to drop. Leave the cache empty and let
+            // `attach` re-load for the actual outgoing request, where a
+            // genuinely missing reference still fails closed.
+            Err(_) => Ok(()),
+        }
     }
 }
 impl context_builder::RequestCounter for ProjectedMediaCounter<'_> {
