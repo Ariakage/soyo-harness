@@ -1278,7 +1278,13 @@ impl Policy {
             if is_repository_control_path(path) {
                 return decision(Decision::Deny, "repository_control_data");
             }
-            if is_workspace_project_control_path(&self.workspace, path) {
+            // Deny paths inside the project-control directories. The
+            // workspace root itself is a legitimate target for reads and
+            // searches even though it is an ancestor of those directories;
+            // only merge targets are judged by the ancestor rule below.
+            if path != self.workspace.as_path()
+                && is_workspace_project_control_path(&self.workspace, path)
+            {
                 return decision(Decision::Deny, "host_managed_resource");
             }
             match self.host_protected.read() {
