@@ -868,6 +868,44 @@ impl IsolatedWorkspace {
         if !conflicts.is_empty() {
             return Ok(MergeOutcome::Conflict(conflicts));
         }
+        // A previous merge that crashed after writing files left them in the
+        // parent with no record. Surface exactly those paths as conflicts and
+        // write nothing this run (`G-19`).
+        if let Some(outer_dir) = self.outer_dir.as_deref() {
+            let applied = prior_merge_applied_paths(outer_dir)?;
+            if !applied.is_empty() {
+                return Ok(MergeOutcome::Conflict(
+                    applied
+                        .into_iter()
+                        .map(|path| SubagentConflict {
+                            path,
+                            reason: "a previous merge crashed after writing this path; inspect the parent workspace before retrying".into(),
+                            base_sha256: None,
+                            parent_sha256: None,
+                            subagent_sha256: None,
+                        })
+                        .collect(),
+                ));
+            }
+        }
+        let plan_entry = serde_json::json!({
+            "kind": "plan",
+            "parent": self.parent_workspace.to_string_lossy(),
+            "entries": plan
+                .iter()
+                .map(|item| serde_json::json!({
+                    "path": item.rel,
+                    "kind": match item.kind {
+                        ChangeKind::Added => "added",
+                        ChangeKind::Modified => "modified",
+                        ChangeKind::Deleted => "deleted",
+                    },
+                    "pre_parent_sha256": item.pre_parent_sha256,
+                    "subagent_sha256": item.subagent_sha256,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut journal = MergeJournal::begin(self.outer_dir.as_deref(), &plan_entry)?;
 
         let mut receipts = Vec::with_capacity(plan.len());
         for item in plan {
@@ -881,6 +919,29 @@ impl IsolatedWorkspace {
                 });
                 continue;
             }
+            // The plan may be seconds old; re-check the parent digest right
+            // before writing so a third party that edited the same file in the
+            // window is never silently overwritten (`G-19`).
+            let current_parent_sha = inspect_parent_sha256(
+                &self.parent_workspace,
+                &item.rel_path,
+                limits.max_workspace_bytes,
+            )?;
+            if current_parent_sha != item.pre_parent_sha256 {
+                journal.record(&serde_json::json!({
+                    "kind": "abort",
+                    "path": item.rel,
+                    "reason": "parent file changed during merge",
+                }))?;
+                return Err(failure(
+                    error_codes::CONFLICT,
+                    format!(
+                        "parent file `{}` changed while the merge was running; {} file(s) were already written and are recorded in the merge journal",
+                        item.rel,
+                        receipts.iter().filter(|receipt| receipt.operation != "unchanged").count()
+                    ),
+                ));
+            }
             match item.kind {
                 ChangeKind::Added | ChangeKind::Modified => {
                     let data = item.bytes.as_deref().unwrap_or(&[]);
@@ -893,7 +954,7 @@ impl IsolatedWorkspace {
                             format!("post-merge digest verification failed for {}", item.rel),
                         ));
                     }
-                    receipts.push(SubagentMergeReceipt {
+                    let receipt = SubagentMergeReceipt {
                         path: item.rel,
                         operation: if item.kind == ChangeKind::Added {
                             "created"
@@ -903,7 +964,15 @@ impl IsolatedWorkspace {
                         .into(),
                         pre_parent_sha256: item.pre_parent_sha256,
                         post_parent_sha256: Some(verified.sha256),
-                    });
+                    };
+                    journal.record(&serde_json::json!({
+                        "kind": "receipt",
+                        "path": &receipt.path,
+                        "operation": &receipt.operation,
+                        "pre_parent_sha256": &receipt.pre_parent_sha256,
+                        "post_parent_sha256": &receipt.post_parent_sha256,
+                    }))?;
+                    receipts.push(receipt);
                 }
                 ChangeKind::Deleted => {
                     match fs::symlink_metadata(&item.parent_abs) {
@@ -929,15 +998,24 @@ impl IsolatedWorkspace {
                             ));
                         }
                     }
-                    receipts.push(SubagentMergeReceipt {
+                    let receipt = SubagentMergeReceipt {
                         path: item.rel,
                         operation: "deleted".into(),
                         pre_parent_sha256: item.pre_parent_sha256,
                         post_parent_sha256: None,
-                    });
+                    };
+                    journal.record(&serde_json::json!({
+                        "kind": "receipt",
+                        "path": &receipt.path,
+                        "operation": &receipt.operation,
+                        "pre_parent_sha256": &receipt.pre_parent_sha256,
+                        "post_parent_sha256": &receipt.post_parent_sha256,
+                    }))?;
+                    receipts.push(receipt);
                 }
             }
         }
+        journal.finish();
         Ok(MergeOutcome::Applied(receipts))
     }
 
@@ -1229,6 +1307,114 @@ fn render_file_patch(
     };
     let patch = diffy::create_patch(&old, &new);
     format!("--- a/{rel}\n+++ b/{rel}\n{patch}")
+}
+
+const MERGE_JOURNAL_NAME: &str = "merge-journal.jsonl";
+
+/// Paths a previous merge recorded as written before it crashed, read back
+/// from the scratch-directory journal. Non-empty means the parent workspace
+/// holds orphan writes from that merge: the next merge must stop with zero
+/// writes and surface them instead of silently re-planning over them
+/// (`G-19`). A crash before the first write leaves only the plan line, which
+/// carries no side effect; that stale journal is discarded.
+fn prior_merge_applied_paths(outer_dir: &Path) -> Result<Vec<String>, BoundaryError> {
+    let path = outer_dir.join(MERGE_JOURNAL_NAME);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let prior = fs::read_to_string(&path).map_err(|err| {
+        failure(
+            error_codes::SUBAGENT_WORKSPACE_ERROR,
+            format!("cannot read the previous merge journal: {err}"),
+        )
+    })?;
+    let applied: Vec<String> = prior
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry.get("kind").and_then(|kind| kind.as_str()) == Some("receipt"))
+        .filter_map(|entry| {
+            entry
+                .get("path")
+                .and_then(|path| path.as_str())
+                .map(str::to_owned)
+        })
+        .collect();
+    if applied.is_empty() {
+        let _ = fs::remove_file(&path);
+    }
+    Ok(applied)
+}
+
+/// Durable record of one in-flight merge, kept in the scratch outer directory
+/// (never inside the parent workspace). The plan is written before the first
+/// rename and every applied file is appended and fsynced as it lands, so a
+/// crash leaves an explicit record of which paths were written instead of a
+/// silent partial merge (`G-19`).
+struct MergeJournal {
+    file: Option<File>,
+    path: Option<PathBuf>,
+}
+
+impl MergeJournal {
+    fn begin(outer_dir: Option<&Path>, plan: &serde_json::Value) -> Result<Self, BoundaryError> {
+        let Some(outer_dir) = outer_dir else {
+            return Ok(Self {
+                file: None,
+                path: None,
+            });
+        };
+        let path = outer_dir.join(MERGE_JOURNAL_NAME);
+        let mut options = fs::OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut file = options.open(&path).map_err(|err| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                format!("cannot create the merge journal: {err}"),
+            )
+        })?;
+        Self::append(&mut file, plan)?;
+        Ok(Self {
+            file: Some(file),
+            path: Some(path),
+        })
+    }
+
+    fn record(&mut self, entry: &serde_json::Value) -> Result<(), BoundaryError> {
+        if let Some(file) = self.file.as_mut() {
+            Self::append(file, entry)?;
+        }
+        Ok(())
+    }
+
+    fn append(file: &mut File, entry: &serde_json::Value) -> Result<(), BoundaryError> {
+        let mut line = serde_json::to_vec(entry).map_err(|_| {
+            failure(
+                error_codes::SUBAGENT_WORKSPACE_ERROR,
+                "merge journal entry cannot be encoded",
+            )
+        })?;
+        line.push(b'\n');
+        file.write_all(&line)
+            .and_then(|()| file.sync_data())
+            .map_err(|err| {
+                failure(
+                    error_codes::SUBAGENT_WORKSPACE_ERROR,
+                    format!("cannot append to the merge journal: {err}"),
+                )
+            })
+    }
+
+    fn finish(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        self.file.take();
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn atomic_write_file(target: &Path, bytes: &[u8], mode: u32) -> Result<(), BoundaryError> {

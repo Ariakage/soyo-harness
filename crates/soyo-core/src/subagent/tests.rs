@@ -396,3 +396,96 @@ fn merge_targets_reject_project_control_paths_even_when_absent() {
     ws.cleanup().unwrap();
     assert!(!outer.exists());
 }
+
+#[test]
+fn merge_journal_records_applied_files_and_is_cleared_on_success() {
+    // `G-19`: every applied file is journaled in the scratch directory while
+    // the merge runs, and a clean merge removes the journal.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "v1\n").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+    fs::write(ws.child_dir.join("notes.txt"), "v2\n").unwrap();
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let applied = ws
+        .merge_into_parent(None, std::slice::from_ref(&root_canon), &[], &limits)
+        .unwrap();
+    assert!(matches!(applied, workspace::MergeOutcome::Applied(_)));
+    let outer = ws.outer_dir.clone().unwrap();
+    assert!(
+        !outer.join("merge-journal.jsonl").exists(),
+        "a clean merge must clear its journal"
+    );
+}
+
+#[test]
+fn a_crashed_merge_journal_blocks_the_next_merge_with_named_paths() {
+    // `G-19`: a journal carrying receipts means the previous merge wrote those
+    // paths and then crashed. The next merge must write nothing and surface
+    // exactly those paths instead of re-planning over the orphan writes.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "v1\n").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+    fs::write(ws.child_dir.join("notes.txt"), "v2\n").unwrap();
+    let outer = ws.outer_dir.clone().unwrap();
+    fs::write(
+        outer.join("merge-journal.jsonl"),
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({"kind":"plan","entries":[]}),
+            serde_json::json!({
+                "kind":"receipt",
+                "path":"notes.txt",
+                "operation":"modified",
+                "pre_parent_sha256":null,
+                "post_parent_sha256":null,
+            })
+        ),
+    )
+    .unwrap();
+
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let outcome = ws
+        .merge_into_parent(None, std::slice::from_ref(&root_canon), &[], &limits)
+        .unwrap();
+    match outcome {
+        workspace::MergeOutcome::Conflict(conflicts) => {
+            assert_eq!(conflicts.len(), 1);
+            assert_eq!(conflicts[0].path, "notes.txt");
+            assert!(conflicts[0].reason.contains("crashed"));
+        }
+        workspace::MergeOutcome::Applied(_) => panic!("orphan merge writes must block a merge"),
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+        "v1\n",
+        "the blocked merge must not write"
+    );
+}
+
+#[test]
+fn a_plan_only_merge_journal_from_a_pre_write_crash_is_discarded() {
+    // A crash before the first rename has no side effect; the stale plan must
+    // not permanently block the job.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "v1\n").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+    fs::write(ws.child_dir.join("notes.txt"), "v2\n").unwrap();
+    let outer = ws.outer_dir.clone().unwrap();
+    fs::write(
+        outer.join("merge-journal.jsonl"),
+        format!("{}\n", serde_json::json!({"kind":"plan","entries":[]})),
+    )
+    .unwrap();
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let applied = ws
+        .merge_into_parent(None, std::slice::from_ref(&root_canon), &[], &limits)
+        .unwrap();
+    assert!(matches!(applied, workspace::MergeOutcome::Applied(_)));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+        "v2\n"
+    );
+}
