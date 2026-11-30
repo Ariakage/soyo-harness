@@ -790,7 +790,7 @@ pub async fn run_subagent_once(
 ) -> Result<TaskRunOutcome, BoundaryError> {
     let persistence = open_subagent_persistence(config)?;
     let store = persistence.store().clone();
-    let owner = format!("subagent-{}", now_ms());
+    let owner = crate::task_queue::worker_lease_owner("subagent");
     let ttl = config
         .limits
         .active_run_timeout_seconds

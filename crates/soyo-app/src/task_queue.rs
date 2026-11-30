@@ -260,6 +260,15 @@ pub async fn recover_tasks(config: &Config) -> Result<Vec<TaskRecord>, BoundaryE
         .await
 }
 
+/// Lease owner identity for one worker. A bare millisecond stamp collides when
+/// two workers start in the same millisecond, after which each one passes the
+/// ownership check and renews the other's lease (`G-11`). The process id plus a
+/// fresh UUID makes every acquisition distinct without widening the owner
+/// format the store accepts.
+pub(crate) fn worker_lease_owner(prefix: &str) -> String {
+    format!("{prefix}-{}-{}", std::process::id(), RunId::new().0)
+}
+
 /// Drive exactly one queued Task attempt under a durable lease. The dispatch
 /// intent is recorded before the Run starts; a crash after that point is
 /// recovered as unknown on the next pass rather than replayed.
@@ -269,7 +278,7 @@ pub async fn run_task_once(
     mut context: TaskRunContext,
 ) -> Result<TaskRunOutcome, BoundaryError> {
     let store = open_task_store(config)?;
-    let owner = format!("task-{}", now_ms());
+    let owner = worker_lease_owner("task");
     let ttl = config
         .limits
         .active_run_timeout_seconds
@@ -452,4 +461,23 @@ async fn run_attempt(
         result,
         streamed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worker_lease_owner;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn worker_lease_owners_are_unique_within_one_millisecond() {
+        // Two workers starting in the same millisecond previously produced the
+        // same owner string and could renew each other's lease (`G-11`).
+        let owners: BTreeSet<String> = (0..64).map(|_| worker_lease_owner("task")).collect();
+        assert_eq!(owners.len(), 64);
+        for owner in &owners {
+            assert!(owner.starts_with("task-"));
+            assert!(owner.len() <= 128);
+            assert!(!owner.chars().any(soyo_core::text::is_terminal_control));
+        }
+    }
 }
