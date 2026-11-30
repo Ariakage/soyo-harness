@@ -800,3 +800,41 @@ fn ordinary_task_commands_reject_subagent_rows() {
         String::from_utf8_lossy(&cancel.stderr)
     );
 }
+
+#[test]
+fn deterministic_assembly_failure_marks_the_job_failed_not_running() {
+    // `G-12`: a failure before the child Run starts (here: the isolated copy
+    // the worker reopens was removed) is side-effect free. It must be recorded
+    // as a terminal Failed attempt instead of leaving the job in Running until
+    // an operator runs `soyo subagent recover`.
+    let (url, _requests) = fixture::server_dynamic(4, |_, req| {
+        let tools = tool_message_map(req);
+        ("application/json", persistent_spawn_body(&tools))
+    })
+    .unwrap();
+    let sandbox = CliSandbox::new(&url);
+    init_git(sandbox.workspace.path());
+    let parent = sandbox.run_json("MAIN_PERSISTENT");
+    let id = parse_spawned_id(&parent);
+
+    let scratch = scratch_of(&sandbox, &id);
+    std::fs::remove_dir_all(&scratch).unwrap();
+
+    let continued = sandbox.subagent(&["continue", &id]);
+    assert!(
+        !continued.status.success(),
+        "assembly failure must not report success"
+    );
+    let status = sandbox.subagent(&["status", &id]);
+    assert!(
+        status.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        status["data"]["subagent"]["state"], "failed",
+        "task must be terminally failed, not stranded in running: {status}"
+    );
+    // No lease is left behind: the solo continue exits cleanly.
+}

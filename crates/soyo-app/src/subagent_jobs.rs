@@ -23,8 +23,8 @@ use soyo_core::{
         SubagentSnapshot, supervisor::SubagentStore, workspace::MergeOutcome,
     },
     task_queue::{
-        StoreSettings, TaskId, TaskRecord, TaskRunKind, TaskRunSummary, TaskStatus, TaskStore,
-        timestamp,
+        StoreSettings, TaskDispatch, TaskId, TaskLease, TaskRecord, TaskRunKind, TaskRunSummary,
+        TaskStatus, TaskStore, timestamp,
     },
     tools::{
         exec::ExecConfig,
@@ -782,6 +782,33 @@ fn build_child_runtime(
     Ok(runtime)
 }
 
+/// Record a side-effect-free failed attempt (deterministic assembly failure or
+/// a Run-level boundary error) in one durable transition, mirroring the
+/// ordinary task path (`G-12`). The stored result is a synthetic Failed Run so
+/// the task row ends in `Failed` with the underlying error, never dangling in
+/// `Running`.
+async fn record_failed_attempt(
+    store: &TaskStore,
+    lease: &TaskLease,
+    dispatch: &TaskDispatch,
+    run_id: RunId,
+    session_id: SessionId,
+    job: &PersistentSubagentJob,
+    error: BoundaryError,
+) -> Result<TaskRunOutcome, BoundaryError> {
+    let result = crate::task_queue::failed_result(session_id, run_id, error);
+    let metrics = soyo_core::metrics::RunMetrics::default();
+    let summary = TaskRunSummary::from_result(&result, timestamp()?)?;
+    let task = store
+        .finish_subagent_attempt(lease, dispatch, summary, &metrics, job.clone(), timestamp()?)
+        .await?;
+    Ok(TaskRunOutcome {
+        task,
+        result,
+        streamed: false,
+    })
+}
+
 /// Drive exactly one queued persistent-subagent attempt under a durable lease.
 pub async fn run_subagent_once(
     config: &soyo_core::config::Config,
@@ -825,22 +852,50 @@ pub async fn run_subagent_once(
             .begin_attempt(&lease, run_id, now_ms(), timestamp()?)
             .await?;
         store.mark_running(&dispatch, &lease, now_ms()).await?;
-        let workspace = persistence.reopen(task.id, &job)?;
-        let session = child_session(config, &task, &job)?;
-        let child_store = Arc::new(SubagentStore::new(session.clone(), Vec::new()));
-        let mut runtime = build_child_runtime(
-            config,
-            ChildRuntimeRequest {
-                task: &task,
-                job: &job,
-                workspace: &workspace,
-                persistence: &persistence,
-                session: &session,
-                run_id,
-                child_store: child_store.clone(),
-                context: &mut context,
-            },
-        )?;
+        // Reopening the scratch workspace, resolving the child session and
+        // assembling the child runtime are all side-effect free: each failure
+        // here is provably deterministic (scratch removed, profile missing,
+        // baseline damaged). Record it as a Failed attempt so the task does not
+        // stay stranded in Running until a manual `recover` — and a retry does
+        // not burn attempts walking into the same dead end (`G-12`).
+        let assembled = persistence
+            .reopen(task.id, &job)
+            .and_then(|workspace| {
+                let session = child_session(config, &task, &job)?;
+                Ok((workspace, session))
+            })
+            .and_then(|(workspace, session)| {
+                let child_store = Arc::new(SubagentStore::new(session.clone(), Vec::new()));
+                let runtime = build_child_runtime(
+                    config,
+                    ChildRuntimeRequest {
+                        task: &task,
+                        job: &job,
+                        workspace: &workspace,
+                        persistence: &persistence,
+                        session: &session,
+                        run_id,
+                        child_store: child_store.clone(),
+                        context: &mut context,
+                    },
+                )?;
+                Ok((workspace, session, child_store, runtime))
+            });
+        let (workspace, session, child_store, mut runtime) = match assembled {
+            Ok(parts) => parts,
+            Err(error) => {
+                return record_failed_attempt(
+                    &store,
+                    &lease,
+                    &dispatch,
+                    run_id,
+                    task.session_id,
+                    &job,
+                    error,
+                )
+                .await;
+            }
+        };
 
         let heartbeat_store = store.clone();
         let mut heartbeat_lease = lease.clone();
@@ -887,7 +942,13 @@ pub async fn run_subagent_once(
         });
 
         let mut session = session;
-        let outcome = runtime.run(&mut session).await;
+        let result = runtime
+            .run(&mut session)
+            .await
+            // A Run-level boundary error carries no verified outcome. Record it
+            // as a Failed attempt exactly like the ordinary task path instead
+            // of leaving the task in Running (`G-12`).
+            .unwrap_or_else(|error| crate::task_queue::failed_result(session.id, run_id, error));
         let metrics = runtime
             .metrics_snapshot()
             .map(|(metrics, _, _)| metrics)
@@ -903,7 +964,6 @@ pub async fn run_subagent_once(
         {
             return Err(error);
         }
-        let result = outcome?;
 
         let id = task.id.0.to_string();
         // A manifest failure must not erase a completed Run's outcome; the
