@@ -707,6 +707,62 @@ async fn grant_gate_filters_resolution_by_kind_tool_workspace_and_expiry() {
     drop(directory);
 }
 
+/// G-03: the grant's `server_id` is part of the gate — a grant written for a
+/// different server never authorizes a scope-bound resolve.
+#[tokio::test]
+async fn resolve_granted_rejects_a_grant_bound_to_another_server() {
+    let (_directory, store, _) = backend_store();
+    let scope = scope("srv");
+    let reference = store
+        .create(
+            scope.clone(),
+            CredentialValue::Secret(SecretValue::new("server-bound").unwrap()),
+        )
+        .await
+        .unwrap();
+    let grants = GrantStore::open(store.protected_path()).unwrap();
+    grants
+        .put(&soyo_core::credentials::CredentialGrant {
+            grant_id: uuid::Uuid::now_v7(),
+            reference,
+            workspaces: Default::default(),
+            run_kinds: [GrantRunKind::Tool].into_iter().collect(),
+            tools: Default::default(),
+            expires_at: None,
+            server_id: "other".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .resolve_granted(reference, &scope, &grants, GrantRunKind::Tool, None, None)
+            .await
+            .unwrap_err()
+            .0
+            .code,
+        "credential_grant_denied"
+    );
+
+    // The same grant passes once it names the credential's own server.
+    grants.list().unwrap().into_iter().for_each(|grant| {
+        grants.remove(grant.grant_id).unwrap();
+    });
+    grants
+        .put(&soyo_core::credentials::CredentialGrant {
+            grant_id: uuid::Uuid::now_v7(),
+            reference,
+            workspaces: Default::default(),
+            run_kinds: [GrantRunKind::Tool].into_iter().collect(),
+            tools: Default::default(),
+            expires_at: None,
+            server_id: "srv".into(),
+        })
+        .unwrap();
+    store
+        .resolve_granted(reference, &scope, &grants, GrantRunKind::Tool, None, None)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn expired_grant_never_applies_and_revoke_drops_grants() {
     let (_directory, store, _) = backend_store();

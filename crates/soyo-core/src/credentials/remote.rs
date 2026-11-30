@@ -170,11 +170,11 @@ impl CredentialStore {
                 continue;
             };
             if constant_time_eq(value.as_bytes(), digest.as_bytes()) {
-                matched = Some(metadata.reference);
+                matched = Some((metadata.reference, metadata.scope.server_id));
                 break;
             }
         }
-        let Some(reference) = matched else {
+        let Some((reference, server_id)) = matched else {
             return Err(error("helper_unauthorized", "Unknown bearer token"));
         };
         // Only a value that matches a stored digest enters the redaction set.
@@ -182,7 +182,16 @@ impl CredentialStore {
         // caller fill the bounded registry and deny later verifications.
         self.inner().secrets.register(&[token.to_owned()])?;
         let grants = GrantStore::open(self.inner().index.root())?;
-        if !grants.check(reference, GrantRunKind::Remote, None, None, &now_rfc3339())? {
+        // The grant must be written for this credential's own scope server —
+        // a remote grant bound to any other server id never authorizes.
+        if !grants.check_server(
+            reference,
+            GrantRunKind::Remote,
+            &server_id,
+            None,
+            None,
+            &now_rfc3339(),
+        )? {
             return Err(error(
                 "credential_grant_denied",
                 "Bearer token has no applicable remote grant (expired or revoked)",

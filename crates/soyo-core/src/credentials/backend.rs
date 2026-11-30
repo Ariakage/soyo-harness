@@ -379,7 +379,9 @@ impl CredentialStore {
     }
 
     /// Scoped-grant resolve: requires both the exact scope match and an
-    /// applicable grant for `kind`/`tool`/`workspace` at `now`.
+    /// applicable grant for `kind`/`tool`/`workspace` at `now`. The grant must
+    /// be written for the scope's own `server_id` — a grant for another server
+    /// never authorizes this resolution.
     pub async fn resolve_granted(
         &self,
         reference: CredentialRef,
@@ -390,7 +392,7 @@ impl CredentialStore {
         workspace: Option<&str>,
     ) -> Result<ResolvedCredential, BoundaryError> {
         let now = super::grants::now_rfc3339();
-        if !grants.check(reference, kind, tool, workspace, &now)? {
+        if !grants.check_server(reference, kind, &scope.server_id, tool, workspace, &now)? {
             return Err(error(
                 "credential_grant_denied",
                 "No applicable credential grant for this workspace, task kind, or tool",
@@ -412,7 +414,7 @@ impl CredentialStore {
     ) -> Result<ResolvedCredential, BoundaryError> {
         scope.validate()?;
         let now = super::grants::now_rfc3339();
-        if !grants.check(reference, kind, tool, workspace, &now)? {
+        if !grants.check_server(reference, kind, &scope.server_id, tool, workspace, &now)? {
             return Err(error(
                 "credential_grant_denied",
                 "No applicable credential grant for this workspace, task kind, or tool",

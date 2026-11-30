@@ -339,6 +339,11 @@ impl GrantStore {
     }
 
     /// Does an applicable grant exist for this reference + invocation context?
+    ///
+    /// Server-agnostic legacy form retained for the remote-token path (the
+    /// digest match already binds the reference); every scope-bound resolution
+    /// must call [`GrantStore::check_server`] so the grant's `server_id` is
+    /// enforced against the scope being resolved.
     pub fn check(
         &self,
         reference: CredentialRef,
@@ -349,6 +354,30 @@ impl GrantStore {
     ) -> Result<bool, BoundaryError> {
         for grant in self.list_raw()? {
             if grant.reference == reference && grant.applies(kind, tool, workspace, now) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Does an applicable grant exist for this reference at this scope server?
+    /// The grant's `server_id` must match exactly — a grant written for one
+    /// server can never authorize resolution through another server's scope.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_server(
+        &self,
+        reference: CredentialRef,
+        kind: GrantRunKind,
+        server_id: &str,
+        tool: Option<&str>,
+        workspace: Option<&str>,
+        now: &str,
+    ) -> Result<bool, BoundaryError> {
+        for grant in self.list_raw()? {
+            if grant.reference == reference
+                && grant.server_id == server_id
+                && grant.applies(kind, tool, workspace, now)
+            {
                 return Ok(true);
             }
         }
@@ -556,6 +585,36 @@ mod tests {
         assert!(
             !store
                 .check(reference(), GrantRunKind::Tool, Some("exec"), None, &now)
+                .unwrap()
+        );
+    }
+
+    /// G-03: `server_id` is a grant dimension — a grant written for one server
+    /// can never authorize resolution through another server's scope.
+    #[test]
+    fn check_server_enforces_the_grant_server_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cred");
+        std::fs::create_dir(&root).unwrap();
+        let store = GrantStore::open(&root).unwrap();
+        let mut g = grant(&[GrantRunKind::Tool], &[], &[]);
+        g.server_id = "alpha".into();
+        store.put(&g).unwrap();
+        let now = now_rfc3339();
+        assert!(
+            store
+                .check_server(reference(), GrantRunKind::Tool, "alpha", None, None, &now)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .check_server(reference(), GrantRunKind::Tool, "beta", None, None, &now)
+                .unwrap()
+        );
+        // The server-agnostic form remains for the remote-token path only.
+        assert!(
+            store
+                .check(reference(), GrantRunKind::Tool, None, None, &now)
                 .unwrap()
         );
     }

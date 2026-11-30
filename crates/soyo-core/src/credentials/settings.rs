@@ -76,7 +76,18 @@ impl CredentialSettings {
 
 impl GrantConfig {
     pub fn validate(&self) -> Result<(), BoundaryError> {
-        self.to_grant(uuid::Uuid::nil()).map(|_| ())
+        self.to_grant(uuid::Uuid::nil()).map(|_| ())?;
+        // `GrantRunKind::Subagent` has no evaluation path: child agents do not
+        // assemble MCP, so a subagent grant could never be consulted. Refuse it
+        // loudly at configuration time instead of letting a host author a
+        // grant that is silently dead; the variant stays parseable in stored
+        // records so older stores keep loading.
+        if self.run_kinds.contains(&GrantRunKind::Subagent) {
+            return Err(invalid(
+                "credential grant run kind `subagent` is not evaluated (child agents do not assemble MCP); use a `tool` grant",
+            ));
+        }
+        Ok(())
     }
 
     /// Materialize to a `CredentialGrant` with a caller-chosen id. Config
@@ -155,5 +166,34 @@ run_kinds = []
         )
         .unwrap();
         assert!(empty_kinds.validate().is_err());
+    }
+
+    /// G-03: `Subagent` grants have no evaluation path (child agents do not
+    /// assemble MCP), so the configuration refuses them instead of storing a
+    /// grant that could never authorize anything.
+    #[test]
+    fn subagent_run_kind_is_refused_as_dead_policy() {
+        let dead: CredentialSettings = toml::from_str(
+            r#"[[grants]]
+reference = "00000000-0000-0000-0000-000000000001"
+server_id = "srv"
+run_kinds = ["subagent"]
+"#,
+        )
+        .unwrap();
+        let error = dead.validate().unwrap_err();
+        assert_eq!(error.0.code, "invalid_config");
+        assert!(error.0.message.contains("subagent"));
+
+        // The three evaluated kinds remain accepted.
+        let live: CredentialSettings = toml::from_str(
+            r#"[[grants]]
+reference = "00000000-0000-0000-0000-000000000001"
+server_id = "srv"
+run_kinds = ["tool", "profile", "remote"]
+"#,
+        )
+        .unwrap();
+        live.validate().unwrap();
     }
 }

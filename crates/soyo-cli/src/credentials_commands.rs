@@ -441,6 +441,15 @@ pub(crate) async fn perform(
             grant
                 .validate()
                 .map_err(|_| failure("invalid_config", "credential grant is invalid"))?;
+            // `subagent` grants have no evaluation path (child agents do not
+            // assemble MCP). Refuse them at creation rather than storing a
+            // grant that can never authorize anything.
+            if grant.run_kinds.contains(&GrantRunKind::Subagent) {
+                return Err(failure(
+                    "invalid_config",
+                    "credential grant run kind `subagent` is not evaluated (child agents do not assemble MCP); use a `tool` grant",
+                ));
+            }
             let store_grants = open_grants(&store)?;
             store_grants.put(&grant)?;
             store.audit(
