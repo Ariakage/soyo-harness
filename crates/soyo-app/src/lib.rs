@@ -688,12 +688,13 @@ pub fn build_runtime_with_health(
     let code_intel_protected = sandbox.protected_paths.clone();
     runtime = runtime.with_execution_settings(sandbox, broker)?;
     if dynamic_credentials {
-        runtime = runtime.with_mcp_settings(
+        runtime = runtime.with_mcp_settings_and_grants(
             config.mcp.clone(),
             config.environment().clone(),
             authorizer,
             registry.clone(),
             credential_store.clone(),
+            config.credentials.grants.clone(),
         )?;
     } else {
         runtime = runtime.with_secret_registry(registry.clone())?;

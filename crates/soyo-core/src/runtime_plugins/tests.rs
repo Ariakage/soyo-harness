@@ -429,6 +429,7 @@ async fn normal_runtime_fails_closed_on_host_backend_before_model_or_plugin_star
             None,
             fixture.secrets.clone(),
             None,
+            Vec::new(),
         )
         .unwrap();
     runtime

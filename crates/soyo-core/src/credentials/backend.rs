@@ -423,6 +423,39 @@ impl CredentialStore {
         Self::resolve_inner(&self.inner, reference, scope)
     }
 
+    /// Blocking scoped-grant resolve evaluating host-authored
+    /// `[[credentials.grants]]` entries alongside the persisted store. Either
+    /// surface may authorize (they are the operator's two faces of one policy),
+    /// each enforcing the same conjunctive filters and the scope `server_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_granted_sync_with_config(
+        &self,
+        reference: CredentialRef,
+        scope: &CredentialScope,
+        grants: &super::GrantStore,
+        config_grants: &[super::settings::GrantConfig],
+        kind: super::GrantRunKind,
+        tool: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<ResolvedCredential, BoundaryError> {
+        scope.validate()?;
+        if !super::config_grants::grant_gate_allows(
+            grants,
+            config_grants,
+            reference,
+            kind,
+            &scope.server_id,
+            tool,
+            workspace,
+        )? {
+            return Err(error(
+                "credential_grant_denied",
+                "No applicable credential grant for this workspace, task kind, or tool",
+            ));
+        }
+        Self::resolve_inner(&self.inner, reference, scope)
+    }
+
     pub(crate) fn inner(&self) -> &Arc<Inner> {
         &self.inner
     }

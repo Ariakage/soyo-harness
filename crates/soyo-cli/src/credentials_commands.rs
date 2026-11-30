@@ -79,7 +79,8 @@ pub struct TokenIssueArgs {
 
 #[derive(Args)]
 pub struct ImportArgs {
-    /// Enabled HTTP MCP server name the credential is scoped to.
+    /// Enabled MCP server name the credential is scoped to (HTTP endpoint or
+    /// the stdio `env_credential_refs` injection scope).
     pub(crate) server: String,
     /// Environment variable holding the secret value.
     #[arg(long)]
@@ -250,36 +251,24 @@ fn open_grants(
 ) -> Result<GrantStore, BoundaryError> {
     GrantStore::open(store.protected_path())
 }
-/// Persist configured `[[credentials.grants]]` entries plus return them merged
-/// with already-stored grants. Config grants get fresh ids on each write —
-/// re-running is idempotent because entries are deduplicated on content.
-fn materialize_grants(
+/// Stored grants plus the host-authored `[[credentials.grants]]` view. This is
+/// a pure read: config grants are evaluated directly at resolve time (they are
+/// never materialized into the store), so listing cannot resurrect a revoked
+/// grant and `grant-revoke` is exactly the persisted-record surface. Config
+/// entries are shown with a nil `grant_id` to mark them as not revocable here.
+fn list_grants_read_only(
     config: &Config,
     grants: &GrantStore,
 ) -> Result<Vec<CredentialGrant>, BoundaryError> {
-    let stored = grants.list()?;
+    let mut result = grants.list()?;
     for entry in &config.credentials.grants {
-        let reference: CredentialRef = entry
-            .reference
-            .parse()
-            .map_err(|_| failure("invalid_credential_ref", "grant reference is not a UUID"))?;
-        // Skip when an identical (reference + filters) grant already exists.
-        let duplicate = stored.iter().any(|existing| {
-            existing.reference == reference
-                && existing.server_id == entry.server_id
-                && existing.workspaces == entry.workspaces
-                && existing.run_kinds == entry.run_kinds
-                && existing.tools == entry.tools
-                && existing.expires_at == entry.expires_at
-        });
-        if !duplicate {
-            let grant = entry
-                .to_grant(uuid::Uuid::now_v7())
-                .map_err(|_| failure("invalid_config", "credential grant is invalid"))?;
-            grants.put(&grant)?;
-        }
+        result.push(
+            entry
+                .to_grant(uuid::Uuid::nil())
+                .map_err(|_| failure("invalid_config", "credential grant is invalid"))?,
+        );
     }
-    grants.list()
+    Ok(result)
 }
 async fn approve(
     scope: &CredentialScope,
@@ -330,6 +319,36 @@ fn scope(
         secrets,
     )?;
     Ok(scope)
+}
+
+/// Scope for `credentials import`: HTTP servers bind their endpoint; stdio
+/// servers bind the fixed loopback marker that `env_credential_refs` injection
+/// resolves against (a stdio server has no endpoint of its own). Extra
+/// `--scope` values are only meaningful for HTTP; stdio injection requests an
+/// empty scope set, so an import with `--scope` will not match it.
+fn import_scope(
+    config: &Config,
+    server: &str,
+    extra: &[String],
+    secrets: &[String],
+) -> Result<CredentialScope, BoundaryError> {
+    let configured = config
+        .mcp
+        .servers
+        .get(server)
+        .filter(|server| server.enabled)
+        .ok_or_else(|| failure("invalid_config", "Enabled MCP server was not found"))?;
+    if let McpTransportSettings::Stdio(_) = &configured.transport {
+        let requested: BTreeSet<_> = extra.iter().cloned().collect();
+        let audience = soyo_core::credentials::STDIO_CREDENTIAL_AUDIENCE;
+        let scope = CredentialScope::for_mcp(server, audience, requested)?;
+        ensure_clean_metadata(
+            &serde_json::json!({"scope":scope,"endpoint":audience}).to_string(),
+            secrets,
+        )?;
+        return Ok(scope);
+    }
+    scope(config, server, extra, secrets)
 }
 pub(crate) async fn perform(
     config: &Config,
@@ -479,7 +498,7 @@ pub(crate) async fn perform(
         }
         CredentialsAction::GrantList => {
             let (store, _registry) = open_store(config)?;
-            let grants = materialize_grants(config, &open_grants(&store)?)?;
+            let grants = list_grants_read_only(config, &open_grants(&store)?)?;
             Ok(serde_json::to_value(grants)
                 .map_err(|_| failure("output_error", "grants could not be encoded"))?)
         }
@@ -523,7 +542,7 @@ pub(crate) async fn perform(
             let value = SecretValue::new(config.secret(&args.from_env)?.to_owned())?;
             let mut secrets = known_credentials(config)?;
             secrets.push(value.expose().to_owned());
-            let scope = scope(config, &args.server, &args.scope, &secrets)?;
+            let scope = import_scope(config, &args.server, &args.scope, &secrets)?;
             approve(&scope, args.approve_scopes, &secrets, cancel.as_ref()).await?;
             // Only create the store (and its private state dir) once the value,
             // scope and approval all pass — a rejected import leaves no dirs.

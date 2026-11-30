@@ -3,6 +3,7 @@
 //! resolved explicitly and never returned by metadata or Debug implementations.
 
 mod backend;
+mod config_grants;
 mod file;
 mod grants;
 mod login;
@@ -13,6 +14,7 @@ pub mod settings;
 mod system;
 
 pub use backend::{CredentialBackend, CredentialStore, FileCredentialStore};
+pub use config_grants::{config_grant_applies, grant_gate_allows};
 pub use grants::{CredentialGrant, GrantRunKind, GrantStore, now_rfc3339};
 pub(crate) use login::authorization_resource;
 pub(crate) use login::validate_oauth_metadata;
@@ -30,6 +32,12 @@ use std::sync::RwLock;
 use uuid::Uuid;
 
 const MAX_SECRET_BYTES: usize = 64 * 1024;
+
+/// Fixed loopback audience for stdio MCP credentials. A stdio server has no
+/// remote endpoint, so `env_credential_refs` injection binds the grant to this
+/// marker (it can never collide with a real HTTP scope). `soyo credentials
+/// import` mints credentials against it for stdio servers.
+pub const STDIO_CREDENTIAL_AUDIENCE: &str = "http://localhost/__soyo_stdio_credential__";
 
 fn error(code: &str, message: &str) -> BoundaryError {
     BoundaryError(

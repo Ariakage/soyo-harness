@@ -59,6 +59,12 @@ struct Settings {
     /// Opened when any configured credential reference (HTTP `credential_ref`
     /// or stdio `env_credential_refs`) needs resolving; also scopes grants.
     credentials: Option<crate::credentials::CredentialStore>,
+    /// Host-authored `[[credentials.grants]]` entries evaluated alongside the
+    /// persisted grant store at every resolve. Either surface may authorize;
+    /// both enforce `server_id`, run kind, tool, workspace and expiry, so a
+    /// config grant takes effect without any read command materializing it,
+    /// and removing it from the configuration stops authorizing immediately.
+    credential_grants: Vec<crate::credentials::settings::GrantConfig>,
     plugins: Option<plugins::PluginConfiguration>,
     host_hooks: Option<plugins::HostHookConfiguration>,
 }
@@ -319,6 +325,7 @@ impl RuntimeServices {
         authorizer: Option<Arc<dyn McpHttpAuthorizer>>,
         registry: Arc<SecretRegistry>,
         credentials: Option<crate::credentials::CredentialStore>,
+        credential_grants: Vec<crate::credentials::settings::GrantConfig>,
     ) -> Result<(), BoundaryError> {
         mcp.validate()?;
         if self.begun.load(Ordering::Acquire) {
@@ -343,6 +350,7 @@ impl RuntimeServices {
         settings.authorizer = authorizer;
         settings.registry = Some(registry);
         settings.credentials = credentials;
+        settings.credential_grants = credential_grants;
         Ok(())
     }
     pub(crate) fn tool_budget_handle(&self) -> Arc<AtomicUsize> {
@@ -1841,18 +1849,25 @@ fn inject_credential_env(
     // `server_id`, `tool` and `workspace` sets.
     let scope = crate::credentials::CredentialScope::for_mcp(
         server_id,
-        "http://localhost/__soyo_stdio_credential__",
+        crate::credentials::STDIO_CREDENTIAL_AUDIENCE,
         Default::default(),
     )?;
     for (destination, reference) in &local.env_credential_refs {
-        let resolved = store.resolve_granted_sync(
-            *reference,
-            &scope,
+        if !crate::credentials::grant_gate_allows(
             &grants,
+            &settings.credential_grants,
+            *reference,
             crate::credentials::GrantRunKind::Tool,
+            server_id,
             Some(server_id),
             workspace_id.as_deref(),
-        )?;
+        )? {
+            return Err(error(
+                "credential_grant_denied",
+                "No applicable credential grant for this workspace, task kind, or tool",
+            ));
+        }
+        let resolved = store.resolve_sync(*reference, &scope)?;
         let secret = match resolved.value {
             crate::credentials::CredentialValue::Secret(value) => value.expose().to_owned(),
             crate::credentials::CredentialValue::OAuth(_) => {
@@ -2164,5 +2179,164 @@ mod browser_cleanup_tests {
             .await
             .unwrap_err();
         assert_eq!(error.0.code, "outcome_unknown");
+    }
+}
+
+#[cfg(test)]
+mod credential_injection_tests {
+    //! G-02: `[[credentials.grants]]` entries authorize stdio
+    //! `env_credential_refs` injection on the run path without any read
+    //! command materializing them, while persisted grants and the
+    //! server_id/kind/tool filters keep failing closed.
+    use super::*;
+    use crate::credentials::settings::GrantConfig;
+    use crate::credentials::{
+        CredentialGrant, CredentialValue, CredentialStore, GrantRunKind, GrantStore, SecretValue,
+        STDIO_CREDENTIAL_AUDIENCE,
+    };
+    use crate::mcp::config::StdioMcpSettings;
+
+    fn store() -> (
+        tempfile::TempDir,
+        CredentialStore,
+        crate::credentials::CredentialRef,
+        crate::credentials::CredentialScope,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CredentialStore::open_file(
+            directory.path().join("credentials"),
+            Arc::new(crate::credentials::SecretRegistry::default()),
+        )
+        .unwrap();
+        let scope = crate::credentials::CredentialScope::for_mcp(
+            "local",
+            STDIO_CREDENTIAL_AUDIENCE,
+            Default::default(),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let reference = runtime
+            .block_on(store.create(
+                scope.clone(),
+                CredentialValue::Secret(SecretValue::new("injected-secret").unwrap()),
+            ))
+            .unwrap();
+        (directory, store, reference, scope)
+    }
+    fn local(reference: crate::credentials::CredentialRef) -> StdioMcpSettings {
+        StdioMcpSettings {
+            argv: vec!["/bin/true".into()],
+            cwd: None,
+            env: Default::default(),
+            env_credential_refs: [("SERVICE_TOKEN".to_owned(), reference)]
+                .into_iter()
+                .collect(),
+        }
+    }
+    fn grant_config(reference: crate::credentials::CredentialRef, server_id: &str, tools: &[&str]) -> GrantConfig {
+        GrantConfig {
+            reference: reference.to_string(),
+            server_id: server_id.into(),
+            workspaces: Default::default(),
+            run_kinds: [GrantRunKind::Tool].into_iter().collect(),
+            tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            expires_at: None,
+        }
+    }
+    fn inject(
+        settings: &Settings,
+        local: &StdioMcpSettings,
+        workspace: &Path,
+    ) -> Result<BTreeMap<std::ffi::OsString, std::ffi::OsString>, BoundaryError> {
+        let mut environment = BTreeMap::new();
+        inject_credential_env(settings, local, "local", workspace, &mut environment)?;
+        Ok(environment)
+    }
+
+    #[test]
+    fn config_grant_alone_authorizes_injection_on_the_run_path() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (_directory, store, reference, _scope) = store();
+        let local = local(reference);
+        let mut settings = Settings::default();
+        settings.credentials = Some(store);
+        // No `grant-list`, no persisted grant: only the host configuration.
+        settings.credential_grants = vec![grant_config(reference, "local", &[])];
+        let environment = inject(&settings, &local, workspace.path()).unwrap();
+        assert_eq!(
+            environment
+                .get(std::ffi::OsStr::new("SERVICE_TOKEN"))
+                .and_then(|value| value.to_str()),
+            Some("injected-secret")
+        );
+    }
+
+    #[test]
+    fn absent_config_grant_and_persisted_grant_fail_closed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (_directory, store, reference, _scope) = store();
+        let local = local(reference);
+        let mut settings = Settings::default();
+        settings.credentials = Some(store.clone());
+        settings.credential_grants = Vec::new();
+        let denied = inject(&settings, &local, workspace.path()).unwrap_err();
+        assert_eq!(denied.0.code, "credential_grant_denied");
+
+        // A persisted grant keeps working (regression for the pre-existing
+        // CLI-created grant path), with the same server filter.
+        let grants = GrantStore::open(store.protected_path()).unwrap();
+        grants
+            .put(&CredentialGrant {
+                grant_id: uuid::Uuid::now_v7(),
+                reference,
+                workspaces: Default::default(),
+                run_kinds: [GrantRunKind::Tool].into_iter().collect(),
+                tools: Default::default(),
+                expires_at: None,
+                server_id: "local".into(),
+            })
+            .unwrap();
+        let environment = inject(&settings, &local, workspace.path()).unwrap();
+        assert_eq!(
+            environment
+                .get(std::ffi::OsStr::new("SERVICE_TOKEN"))
+                .and_then(|value| value.to_str()),
+            Some("injected-secret")
+        );
+    }
+
+    #[test]
+    fn config_grant_server_id_and_tool_filters_stay_conjunctive() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (_directory, store, reference, _scope) = store();
+        let local = local(reference);
+        let mut settings = Settings::default();
+        settings.credentials = Some(store);
+
+        // Wrong server id: the config grant must not authorize.
+        settings.credential_grants = vec![grant_config(reference, "other", &[])];
+        assert_eq!(
+            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            "credential_grant_denied"
+        );
+        // Tool filter uses the server name at launch planning time.
+        settings.credential_grants = vec![grant_config(reference, "local", &["local"])];
+        inject(&settings, &local, workspace.path()).unwrap();
+        settings.credential_grants = vec![grant_config(reference, "local", &["some_tool"])];
+        assert_eq!(
+            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            "credential_grant_denied"
+        );
+        // Wrong run kind never authorizes injection.
+        let mut profile_only = grant_config(reference, "local", &[]);
+        profile_only.run_kinds = [GrantRunKind::Profile].into_iter().collect();
+        settings.credential_grants = vec![profile_only];
+        assert_eq!(
+            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            "credential_grant_denied"
+        );
     }
 }

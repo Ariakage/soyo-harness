@@ -1040,11 +1040,38 @@ impl AgentRuntime {
         registry: Arc<crate::credentials::SecretRegistry>,
         credentials: Option<crate::credentials::CredentialStore>,
     ) -> Result<Self, BoundaryError> {
+        self.with_mcp_settings_and_grants(
+            settings,
+            environment,
+            authorizer,
+            registry,
+            credentials,
+            Vec::new(),
+        )
+    }
+    /// [`with_mcp_settings`] plus the host-authored `[[credentials.grants]]`
+    /// entries. Config grants are evaluated at every credential resolve —
+    /// they never need a read command to materialize first, and removing one
+    /// from the configuration revokes it at the next resolve.
+    pub fn with_mcp_settings_and_grants(
+        self,
+        settings: crate::mcp::config::McpSettings,
+        environment: crate::config::Environment,
+        authorizer: Option<Arc<dyn crate::mcp::config::McpHttpAuthorizer>>,
+        registry: Arc<crate::credentials::SecretRegistry>,
+        credentials: Option<crate::credentials::CredentialStore>,
+        credential_grants: Vec<crate::credentials::settings::GrantConfig>,
+    ) -> Result<Self, BoundaryError> {
         let runtime = self.with_secret_registry(registry.clone())?;
         runtime.dispatcher.configure_mcp_discovery(&settings)?;
-        runtime
-            .services
-            .configure_mcp(settings, environment, authorizer, registry, credentials)?;
+        runtime.services.configure_mcp(
+            settings,
+            environment,
+            authorizer,
+            registry,
+            credentials,
+            credential_grants,
+        )?;
         Ok(runtime)
     }
     /// Register the host-controlled web tool surface. Settings default to
