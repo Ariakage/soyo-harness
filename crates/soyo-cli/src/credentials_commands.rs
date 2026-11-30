@@ -332,23 +332,52 @@ fn import_scope(
     extra: &[String],
     secrets: &[String],
 ) -> Result<CredentialScope, BoundaryError> {
-    let configured = config
-        .mcp
-        .servers
-        .get(server)
-        .filter(|server| server.enabled)
-        .ok_or_else(|| failure("invalid_config", "Enabled MCP server was not found"))?;
-    if let McpTransportSettings::Stdio(_) = &configured.transport {
-        let requested: BTreeSet<_> = extra.iter().cloned().collect();
-        let audience = soyo_core::credentials::STDIO_CREDENTIAL_AUDIENCE;
-        let scope = CredentialScope::for_mcp(server, audience, requested)?;
-        ensure_clean_metadata(
-            &serde_json::json!({"scope":scope,"endpoint":audience}).to_string(),
-            secrets,
-        )?;
-        return Ok(scope);
+    match config.mcp.servers.get(server) {
+        Some(configured) if !configured.enabled => {
+            return Err(failure(
+                "invalid_config",
+                "Enabled MCP server was not found",
+            ));
+        }
+        Some(configured) => {
+            if let McpTransportSettings::Stdio(_) = &configured.transport {
+                let requested: BTreeSet<_> = extra.iter().cloned().collect();
+                let audience = soyo_core::credentials::STDIO_CREDENTIAL_AUDIENCE;
+                let scope = CredentialScope::for_mcp(server, audience, requested)?;
+                ensure_clean_metadata(
+                    &serde_json::json!({"scope":scope,"endpoint":audience}).to_string(),
+                    secrets,
+                )?;
+                return Ok(scope);
+            }
+            return scope(config, server, extra, secrets);
+        }
+        None => {}
     }
-    scope(config, server, extra, secrets)
+    // Model profile: bind `server_id = profile-<name>` and the profile's exact
+    // `base_url`. This mirrors the resolution path used when a profile with
+    // `api_key_ref` builds its model, so an imported key resolves once a
+    // `profile` grant (or `[[credentials.grants]]` entry) names that server id.
+    let profile = config.profiles.get(server).ok_or_else(|| {
+        failure(
+            "invalid_config",
+            "Enabled MCP server or configured model profile was not found",
+        )
+    })?;
+    let server_id = format!("profile-{server}");
+    if !soyo_core::registry::valid_server_id(&server_id) {
+        return Err(failure(
+            "invalid_config",
+            "Profile names used with credential references must be 1-24 characters of [A-Za-z0-9_-]",
+        ));
+    }
+    let requested: BTreeSet<_> = extra.iter().cloned().collect();
+    let scope = CredentialScope::for_mcp(server_id, &profile.base_url, requested)?;
+    ensure_clean_metadata(
+        &serde_json::json!({"scope":scope,"endpoint":profile.base_url}).to_string(),
+        secrets,
+    )?;
+    Ok(scope)
 }
 pub(crate) async fn perform(
     config: &Config,

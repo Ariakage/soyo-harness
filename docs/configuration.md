@@ -230,7 +230,7 @@ run_kinds = ["tool"]            # 必填：tool|profile|remote；subagent 无求
 ```
 
 - `backend = "system"` 是显式选择；当前仅在编译启用 `security-framework` feature 的 macOS 上可用，其它平台在配置加载与 `CredentialStore::open_backend` 两处都返回 `credential_backend_unavailable`、绝不静默回退到明文文件。
-- `[[credentials.grants]]` 是宿主授权，在每次解析（stdio 注入、profile `api_key_ref`）时与 `soyo credentials grant` 写入的持久 grant 记录一并求值：两者任一满足即可，且都执行 `server_id`、run kind、工具名、工作区与过期的合取过滤。配置授予不物化入库，删除配置项即在下一次解析停止授权；`grant-list` 只读展示两者（配置项 `grant_id` 为 nil，不可经 `grant-revoke` 撤销）。`run_kinds` 必填、不得为空。重复的 grant（同 reference＋server_id＋过滤集合）在配置校验即报错。
+- `[[credentials.grants]]` 是宿主授权，在每次解析（stdio 注入、profile `api_key_ref`）时与 `soyo credentials grant` 写入的持久 grant 记录一并求值：两者任一满足即可，且都执行 `server_id`、run kind、工具名、工作区与过期的合取过滤（profile 凭据的 server id 为 `profile-<name>`，可由 `credentials import <profile>` 自动绑定、`credentials grant --run-kind profile` 默认沿用）。配置授予不物化入库，删除配置项即在下一次解析停止授权；`grant-list` 只读展示两者（配置项 `grant_id` 为 nil，不可经 `grant-revoke` 撤销）。`run_kinds` 必填、不得为空。重复的 grant（同 reference＋server_id＋过滤集合）在配置校验即报错。
 - `Grant` 与 `CredentialScope` 分治：scope 保持 URL 绑定（`for_mcp`/`for_browser`），grant 绑定 `{workspace identity, run kind, tool name set, expiry}`；`resolve_granted` 要求两者同时满足。
 
 ### stdio MCP 受控注入
@@ -246,7 +246,7 @@ env_credential_refs = { SERVICE_TOKEN = "00000000-0000-0000-0000-000000000001" }
 
 ### 凭据管理命令
 
-`soyo credentials list|import|revoke|rotate|grant|grant-revoke|grant-list|token|login` 统一管理凭据，不要求启用的 MCP server（`import` 需一个已配置的启用 server 名来绑定 scope——HTTP server 绑定其 endpoint，stdio server 绑定 `env_credential_refs` 注入使用的固定回环标记；`login` 仍需一个已配置的 HTTP server 名）；`token issue` 为远程 helper 签发 bearer token（见下文 `[remote]`）；`soyo mcp credentials` 委托同一实现。`list` 显示当前 backend 与持久 grant；`grant-list` 只读展示持久记录与配置授予。`import`/`revoke`/`rotate`/`grant`/`login` 各写一行脱敏 `credential.event` 审计到 `<credentials>/audit.log`。`rotate` 仅适用于 secret 类凭据：原地替换 material、`metadata.revision` 自增、`CredentialRef` 保持稳定（OAuth 凭据经刷新或重新 `login` 轮换）。
+`soyo credentials list|import|revoke|rotate|grant|grant-revoke|grant-list|token|login` 统一管理凭据，不要求启用的 MCP server（`import` 需一个已配置的启用 server 名来绑定 scope——HTTP server 绑定其 endpoint，stdio server 绑定 `env_credential_refs` 注入使用的固定回环标记，也可用已配置的模型 profile 名绑定 `server_id = profile-<name>` 与该 profile 的 `base_url`，供 `api_key_ref` 解析；profile 名用于凭据时须为 1–24 个 `[A-Za-z0-9_-]`。`login` 仍需一个已配置的 HTTP server 名）；`token issue` 为远程 helper 签发 bearer token（见下文 `[remote]`）；`soyo mcp credentials` 委托同一实现。`list` 显示当前 backend 与持久 grant；`grant-list` 只读展示持久记录与配置授予。`import`/`revoke`/`rotate`/`grant`/`login` 各写一行脱敏 `credential.event` 审计到 `<credentials>/audit.log`。`rotate` 仅适用于 secret 类凭据：原地替换 material、`metadata.revision` 自增、`CredentialRef` 保持稳定（OAuth 凭据经刷新或重新 `login` 轮换）。
 
 每个服务可设置 `[mcp.servers.NAME.limits]`。默认连接超时 20 秒，请求／目录发现超时 120 秒，单个 wire 消息和完整工具目录各 1 MiB，最多 32 页、256 个工具，结果投影 256 KiB、128 个内容块。运行时同时执行共享活跃时间与工具预算，人工确认期间暂停活跃计时，收尾独立完成。
 
