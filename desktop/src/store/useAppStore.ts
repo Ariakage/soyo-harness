@@ -1503,13 +1503,21 @@ export const useAppStore = create<AppState>((set, get) => {
         switch (envelope.kind) {
           case "schema_event":
             return applySchemaEvent(state, envelope.data);
-          case "thinking":
-            return {
-              thinkingEntries: envelope.data.map((entry) => ({
+          case "thinking": {
+            // Each run streams a snapshot of its own thinking log. Merge by
+            // request id instead of replacing so earlier replies keep their
+            // reasoning cards when a new turn starts.
+            const merged = new Map(
+              state.thinkingEntries.map((entry) => [entry.request_id, entry])
+            );
+            for (const entry of envelope.data) {
+              merged.set(entry.request_id, {
                 ...entry,
                 text: sanitizeDisplayText(entry.text),
-              })),
-            };
+              });
+            }
+            return { thinkingEntries: [...merged.values()] };
+          }
           case "context":
             return {
               contextEntries: envelope.data.entries,
