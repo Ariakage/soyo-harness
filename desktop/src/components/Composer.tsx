@@ -885,7 +885,7 @@ export function Composer({
               );
             })
           )}
-          {narrowComposer && variant !== "home" && onSelectEffort && (
+          {onSelectEffort && (
             <>
               <div className="my-1.5 h-px bg-[var(--border-subtle)]" />
               <button

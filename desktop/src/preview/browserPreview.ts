@@ -28,6 +28,7 @@ export type PreviewScene =
   | "peripheral"
   | "usage"
   | "effort"
+  | "model"
   | "browser"
   | "subagent"
   | "settings"
@@ -304,6 +305,7 @@ export function getPreviewScene(): PreviewScene {
       param === "peripheral" ||
       param === "usage" ||
       param === "effort" ||
+      param === "model" ||
       param === "browser" ||
       param === "subagent" ||
       param === "settings" ||
@@ -333,7 +335,7 @@ function buildBootstrap(scene: PreviewScene): BootstrapStateDto_Serialize {
   // The home scene is a draft that exists only in the window: sessions are
   // created lazily on the first prompt, so the helper reports no session.
   const session =
-    scene === "home"
+    scene === "home" || scene === "model"
       ? null
       : scene === "subagent"
         ? SUBAGENT_SHOWCASE_SESSION

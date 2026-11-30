@@ -159,6 +159,7 @@ const PREVIEW_SCENES: PreviewScene[] = [
   "conversation",
   "approval",
   "effort",
+  "model",
   "usage",
   "browser",
   "subagent",
@@ -515,7 +516,7 @@ export function App() {
     : recentSessions;
 
   const forceComposerPopover =
-    previewMode && scene === "effort" ? "effort" : null;
+    previewMode && (scene === "effort" || scene === "model") ? scene : null;
 
   const contextEntriesTotal = contextEntries.reduce(
     (acc, entry) => acc + entry.tokens,
