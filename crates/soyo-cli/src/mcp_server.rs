@@ -164,21 +164,33 @@ impl SoyoMcpServer {
 
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let client = Arc::clone(&self.client);
+        // The terminal outcome (DTO or wire error) is captured into a shared
+        // slot instead of being dropped, so a run that fails before its first
+        // schema event surfaces the real error rather than a misleading timeout.
+        let terminal: Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let terminal_writer = Arc::clone(&terminal);
         let call = tokio::spawn(async move {
-            client
+                let outcome = client
                 .call_streaming::<_, SubmitPromptResultDto>("run_prompt", &params, events_tx)
-                .await
+                .await;
+            *terminal_writer.lock().await = Some(outcome);
         });
 
         // Wait for the first schema event carrying the run identity. The run
         // keeps streaming after we return; draining continues on a detached
         // task so the helper's channel never fills while the caller only
         // wanted the spawn acknowledgement (D-107: detach != cancel).
-        let identity = wait_for_run_identity(&mut events_rx, RUN_STARTED_TIMEOUT).await;
+        let identity =
+            wait_for_run_identity(&mut events_rx, RUN_STARTED_TIMEOUT, &terminal).await;
+        let terminal_after = Arc::clone(&terminal);
         tokio::spawn(async move {
-            // Drain remaining events; the terminal DTO is dropped on purpose.
+            // Drain remaining events so the helper's channel never fills; the
+            // terminal outcome is already preserved in the shared slot.
             while events_rx.recv().await.is_some() {}
             let _ = call.await;
+            // Keep the slot alive at least as long as the drain.
+            let _ = terminal_after.lock().await;
         });
 
         match identity {
@@ -186,6 +198,7 @@ impl SoyoMcpServer {
                 "action": "started",
                 "session_id": session_id,
                 "run_id": run_id,
+                "note": "started means the run was accepted for dispatch, not that it finished; poll `status` for the terminal state",
             }))),
             Err(err) => Ok(tool_error_text(err)),
         }
@@ -364,16 +377,20 @@ fn parse_permission_mode(raw: &str) -> Result<soyo_ipc::types::PermissionModeDto
     }
 }
 
-/// Wait for the first streamed event that identifies the spawned run.
+/// Wait for the first streamed event that identifies the spawned run. When
+/// the stream closes or the wait times out, prefer the real terminal outcome
+/// captured by the spawn task over a generic "closed"/"timed out" message, so
+/// a run that fails before producing a schema event surfaces its actual error.
 async fn wait_for_run_identity(
     events: &mut mpsc::UnboundedReceiver<DesktopStreamEnvelope>,
     timeout: Duration,
+    terminal: &Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>>,
 ) -> Result<(String, String), String> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err("timed out waiting for the run to start".into());
+            return Err(terminal_error_or(terminal, "timed out waiting for the run to start").await);
         }
         match tokio::time::timeout(remaining, events.recv()).await {
             Ok(Some(DesktopStreamEnvelope::RawSchemaEvent { event })) => {
@@ -394,10 +411,34 @@ async fn wait_for_run_identity(
             }
             Ok(Some(_)) => {}
             Ok(None) => {
-                return Err("helper closed the run stream before it started".into());
+                return Err(
+                    terminal_error_or(terminal, "helper closed the run stream before it started")
+                        .await,
+                );
             }
-            Err(_) => return Err("timed out waiting for the run to start".into()),
+            Err(_) => {
+                return Err(
+                    terminal_error_or(terminal, "timed out waiting for the run to start").await,
+                );
+            }
         }
+    }
+}
+
+/// Surface the captured terminal outcome when the run failed before emitting
+/// its identity. A wire error (`Err`) wins over a still-pending/`Ok` terminal
+/// because it carries the real failure code; otherwise fall back to `default`.
+async fn terminal_error_or(
+    terminal: &Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>>,
+    default: &str,
+) -> String {
+    let guard = terminal.lock().await;
+    match guard.as_ref() {
+        Some(Err(err)) => format!("{}: {}", err.code, err.message),
+        // The run reached its terminal DTO without ever emitting a run-scoped
+        // schema event — report that honestly rather than a bare timeout.
+        Some(Ok(_)) => format!("{default} (run ended before its first run-scoped event)"),
+        None => default.to_owned(),
     }
 }
 
@@ -551,6 +592,11 @@ mod tests {
         assert_eq!(out["error"], "run not found in session");
     }
 
+    fn empty_terminal() -> Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>>
+    {
+        Arc::new(tokio::sync::Mutex::new(None))
+    }
+
     #[tokio::test]
     async fn identity_comes_from_first_run_scoped_event() {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -562,7 +608,7 @@ mod tests {
             event: json!({"session_id": "s-1", "run_id": "r-9", "type": "run.started", "data": {}}),
         })
         .unwrap();
-        let got = wait_for_run_identity(&mut rx, Duration::from_secs(1)).await;
+        let got = wait_for_run_identity(&mut rx, Duration::from_secs(1), &empty_terminal()).await;
         assert_eq!(got, Ok(("s-1".into(), "r-9".into())));
     }
 
@@ -578,14 +624,26 @@ mod tests {
             compaction_pending: None,
         })
         .unwrap();
-        let got = wait_for_run_identity(&mut rx, Duration::from_secs(1)).await;
+        let got = wait_for_run_identity(&mut rx, Duration::from_secs(1), &empty_terminal()).await;
         assert_eq!(got, Err("invalid_config: no profile".into()));
     }
 
     #[tokio::test]
     async fn identity_times_out_on_silent_stream() {
         let (_tx, mut rx) = mpsc::unbounded_channel();
-        let got = wait_for_run_identity(&mut rx, Duration::from_millis(10)).await;
+        let got =
+            wait_for_run_identity(&mut rx, Duration::from_millis(10), &empty_terminal()).await;
         assert_eq!(got, Err("timed out waiting for the run to start".into()));
+    }
+
+    #[tokio::test]
+    async fn identity_surfaces_terminal_wire_error_over_timeout() {
+        // A run that fails before its first schema event (invalid_config etc.)
+        // must surface the real error code, not a misleading 30s timeout.
+        let (_tx, mut rx) = mpsc::unbounded_channel::<DesktopStreamEnvelope>();
+        let terminal = empty_terminal();
+        *terminal.lock().await = Some(Err(DesktopError::new("invalid_config", "no profile")));
+        let got = wait_for_run_identity(&mut rx, Duration::from_millis(10), &terminal).await;
+        assert_eq!(got, Err("invalid_config: no profile".into()));
     }
 }

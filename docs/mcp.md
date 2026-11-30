@@ -192,7 +192,7 @@ soyo --config /path/to/config.toml mcp-server
 
 | 工具 | 映射的 helper 方法 | 说明 |
 | --- | --- | --- |
-| `run` | `run_prompt`（流式） | 参数 `prompt` 必填，`session_id`／`cwd`／`profile`／`mode`／`permissions`／`accept_config_change` 可选。`session_id` 缺省时新建会话。返回 `{action: "started", session_id, run_id}`：id 取自第一条携带 run 标识的 schema 事件；其后事件流在后台排空，客户端断开不取消 run（断线语义见 D-107）。annotations：`readOnlyHint=false`、`openWorldHint=true`。 |
+| `run` | `run_prompt`（流式） | 参数 `prompt` 必填，`session_id`／`cwd`／`profile`／`mode`／`permissions`／`accept_config_change` 可选。`session_id` 缺省时新建会话。返回 `{action: "started", session_id, run_id}`：id 取自第一条携带 run 标识的 schema 事件；其后事件流在后台排空，客户端断开不取消 run（断线语义见 D-107）。`started` 仅表示 run 已被接受派发，不代表执行成功——run 可能在下一刻失败，须轮询 `status` 确认终态。若 run 在产生 run 标识事件前即失败（配置缺失、模型端点拒绝等），`run` 直接以 `isError` 返回真实的 `code: message` 而非误导性超时。annotations：`readOnlyHint=false`、`openWorldHint=true`。 |
 | `status` | `get_run_state`＋`read_session_snapshot` | 参数 `session_id` 必填、`run_id` 可选。合并实时运行状态与持久化快照中该 run 的终态（`result.status`／`error`），`run_id` 缺省时取最近一条 run 记录；未结束的 run 报 `running`。annotations：`readOnlyHint=true`、`idempotentHint=true`。 |
 | `cancel` | `cancel_run` | 参数 `run_id` 可选；缺省时取消该调用方连接上的活动 run。返回 `{cancelled: bool}`，取消为协作语义，终态需再查 `status` 确认。annotations：`readOnlyHint=false`、`destructiveHint=true`、`idempotentHint=true`。 |
 
