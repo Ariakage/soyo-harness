@@ -514,6 +514,18 @@ impl IndexDir {
         bump: bool,
     ) -> Result<(), BoundaryError> {
         let mut record = self.read_record(reference)?;
+        // Rotation reads the metadata under one lock and writes material under
+        // another; a concurrent revoke can land in between. Re-checking the
+        // tombstone here keeps `revoked == material.is_none()` unbreakable —
+        // without it a rotate racing a revoke would persist the contradictory
+        // "revoked plus material" state, which makes every later list/verify of
+        // the whole store fail (`G-14`).
+        if record.metadata.revoked {
+            return Err(error(
+                "credential_revoked",
+                "Revoked credentials cannot be rewritten",
+            ));
+        }
         record.material = Some(material);
         if bump {
             record.metadata.revision = next_revision(record.metadata.revision)?;
@@ -865,5 +877,53 @@ impl Drop for FileLock {
     fn drop(&mut self) {
         // SAFETY: the descriptor belongs to this live guard.
         let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::{CredentialScope, CredentialValue};
+    use std::collections::BTreeSet;
+
+    fn scope() -> CredentialScope {
+        CredentialScope::for_mcp(
+            "server",
+            "https://example.invalid/mcp",
+            BTreeSet::from(["read".into()]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn write_inline_material_refuses_a_revoked_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(SecretRegistry::default());
+        let index = IndexDir::open(&directory.path().join("credentials"), secrets).unwrap();
+        let scope = scope();
+        let reference = index
+            .create_with_material(
+                &scope,
+                CredentialValue::Secret(SecretValue::new("value-v1").unwrap()),
+                None,
+            )
+            .unwrap();
+        index.revoke_metadata(reference, &scope).unwrap();
+        // A rotate that already read the metadata before the revoke lands must
+        // not resurrect material: the invariant `revoked == material.is_none()`
+        // is what keeps the whole store listable (`G-14`).
+        let error = index
+            .write_inline_material(
+                reference,
+                MaterialRecord::Secret {
+                    value: "value-v2".into(),
+                },
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.0.code, "credential_revoked");
+        let record = index.read_record(reference).unwrap();
+        assert!(record.metadata.revoked);
+        assert!(record.material.is_none());
     }
 }
