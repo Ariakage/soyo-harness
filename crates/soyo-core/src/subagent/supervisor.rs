@@ -196,6 +196,9 @@ pub struct PersistentSpawnRequest<'a> {
     pub extra_protected: &'a [PathBuf],
     /// Delegation depth of the parent runtime; the child is stored one deeper.
     pub parent_depth: usize,
+    /// The spawn comes from a Goal's delegated step, which owns the child
+    /// through its lease but has no live runtime to host descendants.
+    pub delegated_by_goal: bool,
     pub args: &'a SpawnArgs,
 }
 
@@ -216,6 +219,7 @@ pub async fn spawn_persistent_job(
         limits,
         extra_protected,
         parent_depth,
+        delegated_by_goal,
         args,
     } = request;
     let (child_mode, isolation) = validate_non_escalation(
@@ -312,6 +316,7 @@ pub async fn spawn_persistent_job(
         tool_calls: 0,
         merged: false,
         discarded: false,
+        delegated_by_goal,
         policy_snapshot: Some(policy_snapshot),
     };
     let record = match TaskRecord::new_subagent_with_id(
@@ -1341,6 +1346,7 @@ impl SubagentSupervisor {
                 limits: &self.config.limits,
                 extra_protected: &[],
                 parent_depth: self.config.depth(),
+                delegated_by_goal: false,
                 args,
             },
         )

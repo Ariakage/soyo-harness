@@ -853,6 +853,7 @@ async fn run_delegated_step(
                 limits: &limits.limits,
                 extra_protected: &extra_protected,
                 parent_depth: 0,
+                delegated_by_goal: true,
                 args: &args,
             },
         )

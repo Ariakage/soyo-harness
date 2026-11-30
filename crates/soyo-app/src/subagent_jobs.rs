@@ -787,9 +787,12 @@ fn build_child_runtime(
         config.context.auto_compact,
         compact,
     )?;
-    // A persistent child may itself delegate when the stored depth leaves room;
-    // its limits and cancellation remain bounded by this worker run.
-    let child_supervisor = if job.depth < subagent_limits.max_depth {
+    // A persistent child may itself delegate when the stored depth leaves room
+    // and it was not spawned by a Goal. A Goal-delegated child has no live Goal
+    // runtime behind it, so its own descendants would outlive the Goal and stay
+    // invisible to its cancel, budget and merge (`G-25`): it gets no supervisor
+    // at all, and the model sees no `subagent_*` tools.
+    let child_supervisor = if !job.delegated_by_goal && job.depth < subagent_limits.max_depth {
         Some(SubagentConfig::at_depth(subagent_limits.clone(), job.depth))
     } else {
         None

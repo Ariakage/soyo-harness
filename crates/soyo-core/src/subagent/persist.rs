@@ -105,6 +105,12 @@ pub struct PersistentSubagentJob {
     /// The isolated workspace was removed after merge or explicit discard.
     #[serde(default)]
     pub discarded: bool,
+    /// Spawned by a Goal's delegated step (`D-112`). Such a child runs under
+    /// the Goal worker's lease without a live Goal runtime, so it may not
+    /// create descendants of its own: they would outlive the Goal and stay
+    /// invisible to its cancel, budget and merge (`G-25`).
+    #[serde(default)]
+    pub delegated_by_goal: bool,
     /// Parent policy facts captured at spawn (`G-06`/`D-109`). `None` only for
     /// jobs written before the snapshot existed; those fail closed at the
     /// worker instead of being silently widened.
@@ -814,6 +820,7 @@ mod tests {
             tool_calls: 0,
             merged: false,
             discarded: false,
+            delegated_by_goal: false,
             policy_snapshot: None,
         }
     }
@@ -856,5 +863,22 @@ mod tests {
         assert!(task.validate().is_err());
         task.subagent = Some(job());
         task.validate().unwrap();
+    }
+
+    #[test]
+    fn delegated_by_goal_roundtrips_and_defaults_false_for_legacy_payloads() {
+        // `G-25`: the flag that stops a Goal-delegated child from spawning its
+        // own descendants must survive the job payload, and jobs written before
+        // it existed read as ordinary (non-Goal) children.
+        let mut flagged = job();
+        flagged.delegated_by_goal = true;
+        let encoded = serde_json::to_value(&flagged).unwrap();
+        let decoded: PersistentSubagentJob = serde_json::from_value(encoded).unwrap();
+        assert!(decoded.delegated_by_goal);
+
+        let mut legacy = serde_json::to_value(job()).unwrap();
+        legacy.as_object_mut().unwrap().remove("delegated_by_goal");
+        let decoded: PersistentSubagentJob = serde_json::from_value(legacy).unwrap();
+        assert!(!decoded.delegated_by_goal);
     }
 }
