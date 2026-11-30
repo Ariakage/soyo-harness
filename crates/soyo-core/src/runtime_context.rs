@@ -243,7 +243,6 @@ impl ProjectedMediaCounter<'_> {
         let capabilities = self.media_capabilities;
         let file_text = self.file_text.cloned();
         let owned_history = history.to_vec();
-        let snapshot = self.snapshot.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             crate::media::load_history(
                 &owned_history,
