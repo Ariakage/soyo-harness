@@ -176,7 +176,7 @@ SOYO_HELPER_LISTEN=tcp:127.0.0.1:7100 soyo --config /path/to/config.toml run '..
 
 ## 远程接入（HTTP(S) + bearer token）
 
-D-113 的第二条增量：helper 额外暴露一个 opt-in 的 HTTP(S) 监听，同一条 NDJSON wire 契约（`PROTOCOL_VERSION`、已发布方法、事件流、取消帧）原样承载在一条长连接 `POST /rpc` 里。请求体是客户端帧流、响应体是服务端帧流，两端均为 `Transfer-Encoding: chunked`，因此流式事件、请求多路复用与「断线≠取消」语义不变——关闭连接不会取消 Run，重连后按 session 重新订阅。本地 Unix socket / TCP 端点继续可用。
+D-113 的第二条增量：helper 额外暴露一个 opt-in 的 HTTP(S) 监听，同一条 NDJSON wire 契约（`PROTOCOL_VERSION`、已发布方法、事件流、取消帧）原样承载在一条长连接 `POST /rpc` 里。请求体是客户端帧流、响应体是服务端帧流，两端均为 `Transfer-Encoding: chunked`，因此流式事件、请求多路复用与「断线≠取消」语义不变——关闭连接不会取消 Run。重连后，客户端用 `read_session_snapshot` 重放已持久化的 schema-v1 事件前缀，再经内部方法 `subscribe_run { run_id }`（未冻结）跟随仍在跑的 Run 的实时事件尾部；Run 已结束则只能读取持久化终态。本地 Unix socket / TCP 端点继续可用。
 
 ### 服务端（helper 主机）
 

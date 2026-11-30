@@ -1413,6 +1413,128 @@ scopes = ["docs:read"]
         let _ = r1.run_id;
     }
 
+    /// D-107 core assertion the pre-fix matrix dodged: a run owned by a
+    /// connection that drops must itself survive to completion. The model is
+    /// gated, so the run is guaranteed mid-flight when the disconnect lands;
+    /// only after the disconnect do we release the gate and require a clean
+    /// `completed` terminal — proof the run was not cancelled.
+    #[tokio::test]
+    async fn disconnected_connections_own_run_continues_to_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "auto");
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(move || {
+            Arc::new(GateModel {
+                entered: entered_tx.clone(),
+            })
+        }));
+
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let result = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "survive disconnect".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+        // The model is inside its gate: the run is genuinely in flight.
+        let release = entered_rx.recv().await.unwrap();
+
+        // Drop the owning connection mid-run. D-107: this must not cancel.
+        state.on_client_disconnected(1).await;
+
+        // Only now open the gate. If the disconnect had cancelled, the model
+        // stream would already have been torn down and the terminal status
+        // would be `cancelled`/`failed`, not `completed`.
+        let _ = release.send(());
+        assert_eq!(wait_completed(&mut rx1).await, "completed");
+
+        // The session no longer reports an active run, and its final state is
+        // the persisted completion — the run outlived its connection.
+        let run_state = state.get_run_state_for(2, Some(&s1.id)).await.unwrap();
+        assert!(!run_state.active_run);
+        let _ = result.run_id;
+    }
+
+    /// A pending approval raised before the disconnect is settled by refusal
+    /// (not left dangling), while the run still is not cancelled outright.
+    #[tokio::test]
+    async fn disconnect_settles_pending_approval_by_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "manual");
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(QueueModel::new(vec![
+                vec![ModelUpdate::Finished {
+                    items: vec![HistoryItem::ToolCall(ToolCall {
+                        call_id: "call_todo".into(),
+                        name: "todo_write".into(),
+                        arguments:
+                            r#"{"todos":[{"id":"1","content":"Check","status":"completed"}]}"#
+                                .into(),
+                    })],
+                    usage: None,
+                }],
+                vec![
+                    ModelUpdate::TextDelta("Done".into()),
+                    ModelUpdate::Finished {
+                        items: vec![HistoryItem::AssistantText("Done".into())],
+                        usage: None,
+                    },
+                ],
+            ]))
+        }));
+
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "approval then disconnect".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+
+        // Wait for the approval prompt, then drop the connection instead of
+        // answering. The refusal lets the runtime continue past the gate.
+        loop {
+            match rx1.recv().await.unwrap() {
+                DesktopStreamEnvelope::ApprovalNeeded(_) => break,
+                DesktopStreamEnvelope::RunCompleted { status, error, .. } => {
+                    panic!("unexpected early completion {status}: {error:?}");
+                }
+                _ => {}
+            }
+        }
+        state.on_client_disconnected(1).await;
+
+        // The run settles the pending approval by refusal and continues; it is
+        // not cancelled. Whatever the policy does with a denied approval, the
+        // terminal status must not be the cancellation marker.
+        let status = wait_completed(&mut rx1).await;
+        assert_ne!(status, "cancelled");
+    }
+
     #[tokio::test]
     async fn usage_stats_buckets_runs_by_utc_offset_minutes() {
         let root = tempfile::tempdir().unwrap();
@@ -1754,6 +1876,7 @@ scopes = ["docs:read"]
             .unwrap();
         state.set_session_archived(&session_id, true).await.unwrap();
     }
+
     /// X-02 regression: a draft first prompt (`session_id: None,
     /// create_new: true`) must never fall back to the connection's previously
     /// bound session and steer its active run — the helper has to create a
@@ -1852,78 +1975,6 @@ scopes = ["docs:read"]
         let _ = rel3.send(());
         assert_eq!(wait_completed(&mut rx1).await, "completed");
         assert_eq!(wait_completed(&mut rx2).await, "completed");
-    }
-
-
-    /// X-04 regression: the exact three-state filter returns only the
-    /// requested row class — an archived-only page never mixes active rows
-    /// into the count the client paginates by.
-    #[tokio::test]
-    async fn list_sessions_page_filtered_returns_exact_row_classes() {
-        let root = tempfile::tempdir().unwrap();
-        let cfg = test_config(root.path());
-        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
-            Arc::new(ScriptedModel {
-                chunks: vec!["pagination".into()],
-                thinking: None,
-                delay_ms: 0,
-            })
-        }));
-
-        // Create two sessions through prompt submission.
-        let mut ids = Vec::new();
-        for prompt in ["first session", "second session"] {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let res = state
-                .submit_prompt(
-                    SubmitPromptParams {
-                        prompt: prompt.into(),
-                        session_id: None,
-                        create_new: true,
-                        ..SubmitPromptParams::default()
-                    },
-                    StreamSink::Mpsc(tx),
-                )
-                .await
-                .unwrap();
-            ids.push(res.session_id.clone());
-            while let Some(env) = rx.recv().await {
-                if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
-                    break;
-                }
-            }
-        }
-        for id in &ids {
-            state.release_session_for(0, Some(id.as_str())).await.unwrap();
-        }
-        // Archive exactly one of them.
-        state.set_session_archived(&ids[0], true).await.unwrap();
-
-        // `Some(true)`: archived rows only — the active session never leaks in.
-        let archived_page = state
-            .list_sessions_page_filtered(Some(1), Some(true))
-            .await
-            .unwrap();
-        assert_eq!(archived_page.items.len(), 1);
-        assert_eq!(archived_page.items[0].id, ids[0]);
-        assert!(archived_page.items[0].archived_at.is_some());
-
-        // `Some(false)`: active rows only — the archived row is excluded
-        // server-side, so a sparse archive population cannot produce the
-        // near-empty pages client-side narrowing used to yield.
-        let active_page = state
-            .list_sessions_page_filtered(Some(1), Some(false))
-            .await
-            .unwrap();
-        assert_eq!(active_page.items.len(), 1);
-        assert_eq!(active_page.items[0].id, ids[1]);
-
-        // `None`: both classes, matching the legacy widening semantics.
-        let all_page = state
-            .list_sessions_page_filtered(Some(1), None)
-            .await
-            .unwrap();
-        assert_eq!(all_page.items.len(), 2);
     }
 
     /// X-03 regression: deleting a session whose durable tasks are still
@@ -2048,7 +2099,6 @@ enabled = true
         );
     }
 
-
     /// X-06 companion: releasing session A must never strip the connection's
     /// binding to session B it has since switched to — the desktop calls
     /// `release_session` for the session being left *after* the switch to the
@@ -2153,4 +2203,74 @@ enabled = true
         state.set_session_archived(&s1.id, true).await.unwrap();
     }
 
+    /// X-04 regression: the exact three-state filter returns only the
+    /// requested row class — an archived-only page never mixes active rows
+    /// into the count the client paginates by.
+    #[tokio::test]
+    async fn list_sessions_page_filtered_returns_exact_row_classes() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["pagination".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        // Create two sessions through prompt submission.
+        let mut ids = Vec::new();
+        for prompt in ["first session", "second session"] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let res = state
+                .submit_prompt(
+                    SubmitPromptParams {
+                        prompt: prompt.into(),
+                        session_id: None,
+                        create_new: true,
+                        ..SubmitPromptParams::default()
+                    },
+                    StreamSink::Mpsc(tx),
+                )
+                .await
+                .unwrap();
+            ids.push(res.session_id.clone());
+            while let Some(env) = rx.recv().await {
+                if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                    break;
+                }
+            }
+        }
+        for id in &ids {
+            state.release_session_for(0, Some(id.as_str())).await.unwrap();
+        }
+        // Archive exactly one of them.
+        state.set_session_archived(&ids[0], true).await.unwrap();
+
+        // `Some(true)`: archived rows only — the active session never leaks in.
+        let archived_page = state
+            .list_sessions_page_filtered(Some(1), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(archived_page.items.len(), 1);
+        assert_eq!(archived_page.items[0].id, ids[0]);
+        assert!(archived_page.items[0].archived_at.is_some());
+
+        // `Some(false)`: active rows only — the archived row is excluded
+        // server-side, so a sparse archive population cannot produce the
+        // near-empty pages client-side narrowing used to yield.
+        let active_page = state
+            .list_sessions_page_filtered(Some(1), Some(false))
+            .await
+            .unwrap();
+        assert_eq!(active_page.items.len(), 1);
+        assert_eq!(active_page.items[0].id, ids[1]);
+
+        // `None`: both classes, matching the legacy widening semantics.
+        let all_page = state
+            .list_sessions_page_filtered(Some(1), None)
+            .await
+            .unwrap();
+        assert_eq!(all_page.items.len(), 2);
+    }
 }

@@ -158,7 +158,24 @@ pub struct ActiveControl {
     pub cancel: Arc<RunCancellation>,
     pub handle: Option<RuntimeHandle>,
     pub pending: Option<PendingInteraction>,
+    /// Live fan-out plus bounded replay backlog for `subscribe_run`
+    /// re-subscription (D-107). The driver mirrors every envelope into both —
+    /// the broadcast for live subscribers and the backlog for replay — under
+    /// the same control-lock acquisition, so a subscriber that snapshots the
+    /// backlog and attaches the receiver atomically sees a gapless,
+    /// duplicate-free stream: backlog up to T, live tail after T. Both are
+    /// bounded at [`REPLAY_BUFFER_CAPACITY`]; a subscriber that still lags
+    /// behind resyncs from the persisted schema-v1 events. Envelopes are
+    /// redacted at production time, so fan-out never leaks secrets.
+    pub broadcast: tokio::sync::broadcast::Sender<DesktopStreamEnvelope>,
+    pub replay: std::collections::VecDeque<DesktopStreamEnvelope>,
 }
+
+/// Ring capacity of the per-run broadcast channel and replay backlog. Sized
+/// so a burst of streaming output does not immediately overflow a subscriber
+/// that is briefly descheduled, while staying a small constant memory cost
+/// per active run.
+pub const REPLAY_BUFFER_CAPACITY: usize = 256;
 
 pub enum PendingInteraction {
     Approval {
@@ -1609,6 +1626,7 @@ impl HostService {
                     "Maximum concurrent run limit (4) reached",
                 ));
             }
+            let (broadcast, _) = tokio::sync::broadcast::channel(REPLAY_BUFFER_CAPACITY);
             controls.insert(
                 run_id,
                 ActiveControl {
@@ -1620,6 +1638,8 @@ impl HostService {
                     cancel: cancel.clone(),
                     handle: None,
                     pending: None,
+                    broadcast,
+                    replay: std::collections::VecDeque::new(),
                 },
             );
         }
@@ -1848,7 +1868,6 @@ impl HostService {
                 model_display,
                 started_at,
                 sink,
-                cancel,
                 handle,
                 runtime_join,
                 event_rx,
@@ -1893,12 +1912,21 @@ impl HostService {
         }
     }
 
-    /// Close a pending interaction when a connection drops or a run cancels:
-    /// cancel first so biased handlers observe cancellation rather than an
-    /// explicit user denial, then drop any pending reply sender.
+    /// Close a pending interaction when a run is explicitly cancelled: cancel
+    /// first so biased handlers observe cancellation rather than an explicit
+    /// user denial, then drop any pending reply sender.
     pub(crate) fn close_pending_control(control: &mut ActiveControl) {
         let _ = control.cancel.cancel();
         drop(control.pending.take());
+    }
+
+    /// D-107 disconnect path: settle only the connection's pending
+    /// interactions (approval by refusal, input by no-answer) — the run itself
+    /// is bound to its session, not to this connection, and keeps executing.
+    /// Explicit `cancel_run`/`CancelRequest`/`shutdown` keep the full
+    /// `close_pending_control` semantics above.
+    pub(crate) fn settle_pending_control(control: &mut ActiveControl) {
+        reject_pending_interaction(control.pending.take());
     }
 
     pub fn cancel_run(&self) -> bool {
@@ -1942,11 +1970,16 @@ impl HostService {
         true
     }
 
+    /// D-107: a dropped connection never cancels its runs — they belong to
+    /// their sessions and keep executing. Disconnect only settles the
+    /// connection's pending interactions (approval by refusal, input by
+    /// no-answer) and clears this connection's bookkeeping; explicit
+    /// `cancel_run`/`CancelRequest`/`shutdown` retain full cancel semantics.
     pub async fn on_client_disconnected(&self, conn_id: u64) {
         if let Ok(mut controls) = self.active_controls.lock() {
             for control in controls.values_mut() {
                 if control.owner_conn_id == conn_id {
-                    Self::close_pending_control(control);
+                    Self::settle_pending_control(control);
                 }
             }
         }
@@ -2632,6 +2665,44 @@ impl HostService {
         })
     }
 
+    /// Internal `subscribe_run` (D-107 re-subscription; deliberately outside
+    /// the D-106 frozen surface for now): re-attach to a live run's event
+    /// stream after a reconnect. Returns a snapshot of the replay backlog
+    /// (the most recent envelopes the run has produced, oldest first, bounded
+    /// at [`REPLAY_BUFFER_CAPACITY`]) plus a live receiver for the tail. The
+    /// two are captured under one control-lock acquisition and the driver
+    /// mirrors into both under the same lock, so the composite stream —
+    /// backlog then live tail — is gapless and duplicate-free: the backlog
+    /// ends exactly where the receiver begins. Because the backlog is bounded,
+    /// a run that produced more than the cap before the subscription has a
+    /// truncated prefix; the caller resyncs the committed prefix from
+    /// `read_session_snapshot` (persisted complete) and uses this stream for
+    /// the live tail. Returns `None` when no active run matches `run_id` — it
+    /// already ended and its terminal state is in the snapshot.
+    pub fn subscribe_run(
+        &self,
+        run_id: &str,
+    ) -> Option<(
+        Vec<DesktopStreamEnvelope>,
+        tokio::sync::broadcast::Receiver<DesktopStreamEnvelope>,
+    )> {
+        let mut controls = self.active_controls.lock().ok()?;
+        controls
+            .iter_mut()
+            .find(|(rid, _)| rid.0.to_string() == run_id)
+            .map(|(_, control)| {
+                // Clone the backlog and attach the receiver atomically: any
+                // envelope the driver mirrors after this point lands only in
+                // the receiver, never duplicated into the snapshot. Cloning
+                // (not draining) keeps the backlog intact for the next
+                // subscriber — the ring simply overwrites itself as new
+                // envelopes arrive.
+                let backlog: Vec<DesktopStreamEnvelope> = control.replay.iter().cloned().collect();
+                let receiver = control.broadcast.subscribe();
+                (backlog, receiver)
+            })
+    }
+
     /// Archive or restore one session (`archive_session` / `unarchive_session`).
     /// Archiving is reversible metadata — the row, messages and runs are
     /// untouched and a restored session resumes exactly as before. Sessions
@@ -2890,7 +2961,6 @@ struct DriverParams {
     model_display: String,
     started_at: Instant,
     sink: StreamSink,
-    cancel: Arc<RunCancellation>,
     handle: RuntimeHandle,
     runtime_join: tokio::task::JoinHandle<(Result<RunResult, BoundaryError>, Session)>,
     event_rx: mpsc::Receiver<Event>,
@@ -2914,6 +2984,12 @@ async fn drive_active_run(mut params: DriverParams) {
     let mut context_open = true;
     let mut tool_tracker: HashMap<String, (String, Option<Value>, Instant)> = HashMap::new();
     let mut consumer_disconnected = false;
+    // Clone the delivery dependencies up front: `runtime_join` is moved out of
+    // `params` below, so the loop can no longer borrow `params` wholesale.
+    // `StreamSink`/`active_controls`/`run_id` are all cheap clones/Copy.
+    let deliver_sink = params.sink.clone();
+    let deliver_controls = Arc::clone(&params.active_controls);
+    let deliver_run_id = params.run_id;
     let mut runtime_join = params.runtime_join;
 
     let run_outcome = loop {
@@ -2973,10 +3049,7 @@ async fn drive_active_run(mut params: DriverParams) {
                                 _ => unreachable!(),
                             });
                         }
-                        if params.sink.send(envelope).is_err() {
-                            consumer_disconnected = true;
-                            params.cancel.cancel();
-                        }
+                        deliver_envelope(&deliver_sink, &deliver_controls, deliver_run_id, envelope, &mut consumer_disconnected);
                     }
                     None => {
                         requests_open = false;
@@ -2992,10 +3065,7 @@ async fn drive_active_run(mut params: DriverParams) {
                             event,
                             &mut tool_tracker,
                         );
-                        if params.sink.send(envelope).is_err() {
-                            consumer_disconnected = true;
-                            params.cancel.cancel();
-                        }
+                        deliver_envelope(&deliver_sink, &deliver_controls, deliver_run_id, envelope, &mut consumer_disconnected);
                     }
                     None => {
                         events_open = false;
@@ -3008,10 +3078,13 @@ async fn drive_active_run(mut params: DriverParams) {
                         let log = params.thinking_rx.borrow_and_update().clone();
                         let secrets = params.secrets.snapshot().unwrap_or_default();
                         let entries = redact_thinking(log, &secrets);
-                        if params.sink.send(DesktopStreamEnvelope::Thinking(entries)).is_err() {
-                            consumer_disconnected = true;
-                            params.cancel.cancel();
-                        }
+                        deliver_envelope(
+                            &deliver_sink,
+                            &deliver_controls,
+                            deliver_run_id,
+                            DesktopStreamEnvelope::Thinking(entries),
+                            &mut consumer_disconnected,
+                        );
                     }
                     Err(_) => {
                         thinking_open = false;
@@ -3021,11 +3094,14 @@ async fn drive_active_run(mut params: DriverParams) {
             changed = params.context_rx.changed(), if context_open => {
                 match changed {
                     Ok(()) => {
-                        if let Some(snapshot) = params.context_rx.borrow_and_update().clone()
-                            && params.sink.send(convert_context(snapshot)).is_err()
-                        {
-                            consumer_disconnected = true;
-                            params.cancel.cancel();
+                        if let Some(snapshot) = params.context_rx.borrow_and_update().clone() {
+                            deliver_envelope(
+                                &deliver_sink,
+                                &deliver_controls,
+                                deliver_run_id,
+                                convert_context(snapshot),
+                                &mut consumer_disconnected,
+                            );
                         }
                     }
                     Err(_) => {
@@ -3071,26 +3147,30 @@ async fn drive_active_run(mut params: DriverParams) {
 
     // Drain any events/thinking/context produced right before completion.
     while let Ok(event) = params.event_rx.try_recv() {
-        if !consumer_disconnected {
-            let envelope =
-                envelope_for_event(params.raw_events, &params.secrets, event, &mut tool_tracker);
-            if params.sink.send(envelope).is_err() {
-                consumer_disconnected = true;
-            }
-        }
+        let envelope =
+            envelope_for_event(params.raw_events, &params.secrets, event, &mut tool_tracker);
+        deliver_envelope(&deliver_sink, &deliver_controls, deliver_run_id, envelope, &mut consumer_disconnected);
     }
-    if !consumer_disconnected {
+    {
         let log = params.thinking_rx.borrow_and_update().clone();
         if !log.entries.is_empty() {
             let secrets = params.secrets.snapshot().unwrap_or_default();
-            let _ = params
-                .sink
-                .send(DesktopStreamEnvelope::Thinking(redact_thinking(
-                    log, &secrets,
-                )));
+            deliver_envelope(
+                &deliver_sink,
+                &deliver_controls,
+                deliver_run_id,
+                DesktopStreamEnvelope::Thinking(redact_thinking(log, &secrets)),
+                &mut consumer_disconnected,
+            );
         }
         if let Some(snapshot) = params.context_rx.borrow_and_update().clone() {
-            let _ = params.sink.send(convert_context(snapshot));
+            deliver_envelope(
+                &deliver_sink,
+                &deliver_controls,
+                deliver_run_id,
+                convert_context(snapshot),
+                &mut consumer_disconnected,
+            );
         }
     }
 
@@ -3194,40 +3274,84 @@ async fn drive_active_run(mut params: DriverParams) {
         let _ = run_blocking_boundary(move || diag.flush(Duration::from_secs(2))).await;
     }
 
-    let mut compaction_pending = None;
+    let total_elapsed = Instant::now().saturating_duration_since(params.started_at);
+    let summary_line = params
+        .measurements
+        .lock()
+        .map(|m| m.summary_line(&params.model_display, total_elapsed, usage_opt.as_ref()))
+        .unwrap_or_else(|_| {
+            format!(
+                "{} · {}",
+                params.model_display,
+                format_elapsed(total_elapsed)
+            )
+        });
+
+    // Terminal envelope first, control removal second: a `subscribe_run`
+    // attaching between the two still finds the control and receives the
+    // terminal through the replay+live pair; one attaching later reads the
+    // persisted terminal state instead. Mirrored like every other envelope.
     if let Ok(mut controls) = params.active_controls.lock()
-        && let Some(removed) = controls.remove(&params.run_id)
+        && let Some(control) = controls.get_mut(&params.run_id)
     {
-        compaction_pending = removed
+        let compaction_pending = control
             .handle
             .as_ref()
             .map(|handle| handle.compaction_pending());
-        reject_pending_interaction(removed.pending);
-    }
-
-    if !consumer_disconnected {
-        let total_elapsed = Instant::now().saturating_duration_since(params.started_at);
-        let summary_line = params
-            .measurements
-            .lock()
-            .map(|m| m.summary_line(&params.model_display, total_elapsed, usage_opt.as_ref()))
-            .unwrap_or_else(|_| {
-                format!(
-                    "{} · {}",
-                    params.model_display,
-                    format_elapsed(total_elapsed)
-                )
-            });
-
-        let _ = params.sink.send(DesktopStreamEnvelope::RunCompleted {
+        let terminal = DesktopStreamEnvelope::RunCompleted {
             status: status_str,
             summary_line: redaction::redact_str(&summary_line, &secrets),
             todos,
             error: final_error,
             needs_input_question,
             compaction_pending,
-        });
+        };
+        if !consumer_disconnected {
+            let _ = params.sink.send(terminal.clone());
+        }
+        fan_out(control, terminal);
     }
+
+    if let Ok(mut controls) = params.active_controls.lock()
+        && let Some(mut removed) = controls.remove(&params.run_id)
+    {
+        reject_pending_interaction(removed.pending.take());
+    }
+}
+
+/// Route one stream envelope to the consumer and mirror it into the run's
+/// replay backlog + broadcast fan-out for `subscribe_run` (D-107). Never
+/// cancels the run: a lost consumer only means later subscribers replay what
+/// was missed. Takes the delivery dependencies by value/clone rather than
+/// `&DriverParams` because the driver loop partially moves `params`.
+fn deliver_envelope(
+    sink: &StreamSink,
+    active_controls: &StdMutex<HashMap<RunId, ActiveControl>>,
+    run_id: RunId,
+    envelope: DesktopStreamEnvelope,
+    consumer_disconnected: &mut bool,
+) {
+    if !*consumer_disconnected && sink.send(envelope.clone()).is_err() {
+        *consumer_disconnected = true;
+    }
+    if let Ok(mut controls) = active_controls.lock()
+        && let Some(control) = controls.get_mut(&run_id)
+    {
+        fan_out(control, envelope);
+    }
+}
+
+/// Mirror one envelope into the broadcast (live subscribers) and the bounded
+/// replay backlog (future subscribers) in a single control-lock acquisition —
+/// the atomicity that makes the subscribe-side "replay backlog then tail live"
+/// gapless. Broadcast send errors only mean "no live subscriber right now",
+/// which is expected and fine.
+fn fan_out(control: &mut ActiveControl, envelope: DesktopStreamEnvelope) {
+    let _ = control.broadcast.send(envelope.clone());
+    if control.replay.len() >= REPLAY_BUFFER_CAPACITY {
+        control.replay.pop_front();
+    }
+    control.replay.push_back(envelope);
 }
 
 fn envelope_for_event(

@@ -57,10 +57,29 @@
 
 - **断线≠取消**：run 由 session 的 `active_run_id` 绑定，不归发起它的
   socket 连接所有。SDK `detach()`（或连接意外断开）**不取消**在跑 run；
-  helper 仅清理该连接的 pending approval/input 与 `owner_conn_id` 标记。
+  helper 仅按拒绝/不作答收口该连接的 pending approval/input 并清除
+  `owner_conn_id`/`connection_sessions` 标记，run 继续执行至终态。
 - **attach/detach 是显式操作**：`attach(session_id)` 让连接重新绑定到
-  会话并恢复其事件订阅；`detach()` 仅结束本连接侧订阅，run 继续执行、
-  可经 `get_run_state`/`read_session_snapshot`/`run_events` 重查。
+  会话（`resume_session(session_id, false)` 的别名）；`detach()` 仅结束
+  本连接侧订阅，run 继续执行。
+- **事件重订阅（内部方法，未冻结）**：helper 另提供内部方法
+  `subscribe_run { run_id }`（不属于上表 16 个冻结方法）：对仍在跑的 run
+  先回放有界事件缓冲（最近的若干信封，容量 256，最旧在前）再跟随实时尾部。
+  缓冲与广播在 helper 内同一把锁下写入，回放快照与实时接收在同一锁下捕获，
+  因此「回放→实时」无缝且无重复。run 若在订阅前已产生超过容量的事件，
+  前缀被截断——调用方先经 `read_session_snapshot` 重放完整持久化的
+  schema-v1 事件，再用本方法跟随实时尾部即可拼出完整序列；落后溢出
+  （lagged）或 run 结束时流转为关闭。已结束的 run 没有活动控制，
+  `subscribe_run` 返回 `run_not_active`，终态只能经快照读取。该方法的
+  语义在 0.x 内可演进，成熟后方纳入冻结面。
+- **已知限制（待产品决策）**：`reply_approval`/`reply_input` 仍按
+  `owner_conn_id == conn_id` 校验应答归属。客户端断线后以**新连接**重连，
+  可经 `subscribe_run` **观察**在跑 run，但**不能应答**其挂起的审批/澄清
+  ——pending 交互仍登记在已断开的旧连接名下。因此一个交互式 run 若在属主
+  连接断开后才首次需要审批/澄清，将一直挂起等待无合法客户端可送达的应答，
+  直到被显式 `cancel_run` 取消。重连后的控制转移（把 pending 交互改绑到
+  会话而非连接、或引入显式控制移交握手）需要单独的产品决策记录，本批不
+  实现；在此之前，需要人工干预的远程交互式 run 不应依赖断线续答。
 - 同一用户的另一客户端仍可通过带显式 `run_id` 的 `cancel_run` 取消任一
   run；对非自有 run 只读观察。
 - 该语义取代「客户端断开即中止工作」的直觉默认；D-077 第 (4) 条描述的

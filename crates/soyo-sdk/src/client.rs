@@ -38,9 +38,11 @@ impl RunEventStream {
 /// Stable client for the `soyo helper` daemon.
 ///
 /// `attach`/`detach` carry D-107 semantics explicitly: detaching only ends this
-/// connection's subscription — runs owned by a session keep executing, and a
-/// later `attach` re-binds to that session and resumes event observation. The
-/// SDK never cancels a run on behalf of a dropped connection.
+/// connection's subscription — runs owned by a session keep executing, and the
+/// SDK never cancels a run on behalf of a dropped connection. `attach`
+/// re-binds the connection to the session; live event observation resumes
+/// through [`subscribe_run`](Self::subscribe_run) after replaying the committed
+/// prefix with [`run_events`](Self::run_events).
 pub struct SoyoClient {
     client: Arc<HelperClient>,
     /// Session this connection is currently bound to (None = unbound).
@@ -149,9 +151,11 @@ impl SoyoClient {
         Ok(dto)
     }
 
-    /// Re-bind this connection to `session_id` and resume event observation
-    /// (D-107). Alias for [`resume_session`](Self::resume_session) with the
-    /// default no-override options — the session keeps its stored config.
+    /// Re-bind this connection to `session_id` (D-107). Alias for
+    /// [`resume_session`](Self::resume_session) with the default no-override
+    /// options — the session keeps its stored config. Re-binding alone does not
+    /// stream live events: follow with [`subscribe_run`](Self::subscribe_run)
+    /// for the live tail after replaying the committed prefix.
     pub async fn attach(&self, session_id: &str) -> Result<ResumeSessionResultDto, SdkError> {
         self.resume_session(session_id, false).await
     }
@@ -173,8 +177,8 @@ impl SoyoClient {
     }
 
     /// End this connection's event observation. Per D-107 this never cancels
-    /// the remote run — the session keeps executing and a later `attach`
-    /// re-subscribes.
+    /// the remote run — the session keeps executing, and a later `attach` plus
+    /// `subscribe_run` resumes observation.
     pub async fn detach(&self) {
         *self.attached.lock().await = None;
         self.client.detach().await;
@@ -268,6 +272,33 @@ impl SoyoClient {
             .into_iter()
             .filter(|event| event.get("run_id").and_then(Value::as_str) == Some(run_id))
             .collect())
+    }
+
+    /// Re-subscribe to a live run's event stream after a reconnect (D-107).
+    /// Uses the helper's internal `subscribe_run` method — not part of the
+    /// frozen wire surface, so its shape may evolve in 0.x.
+    ///
+    /// The stream first replays the run's bounded backlog (recent envelopes,
+    /// oldest first), then tails live events — a gapless composite. Because
+    /// the helper-side backlog is capped, a long-running run's early events
+    /// may already be evicted: compose the complete sequence by first
+    /// replaying the committed prefix with [`run_events`](Self::run_events),
+    /// then tailing this stream. If the run already ended, the helper answers
+    /// `run_not_active` and the terminal state is read from the snapshot. A
+    /// subscriber that falls too far behind is cut off by the helper and must
+    /// resync.
+    ///
+    /// The returned [`RunHandle`] is only a stream terminator here: the wire
+    /// method's terminal frame is a subscribe acknowledgement, not a
+    /// `SubmitPromptResultDto`, so `wait()` must not be used to read a run
+    /// result — consume the stream and read terminal state via
+    /// [`run_state`](Self::run_state) / the snapshot.
+    pub async fn subscribe_run(
+        &self,
+        run_id: &str,
+    ) -> Result<(RunEventStream, RunHandle), SdkError> {
+        self.streaming_call("subscribe_run", &json!({ "run_id": run_id }))
+            .await
     }
 
     // ---- tasks -----------------------------------------------------------

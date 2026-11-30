@@ -1458,6 +1458,65 @@ async fn dispatch(
         "submit_prompt" | "compact_session" | "run_prompt" => {
             dispatch_streaming(owner, &method, params, &service, &writer).await
         }
+        "subscribe_run" => {
+            // Internal D-107 re-subscription (not in the D-106 frozen surface):
+            // replay the run's bounded backlog then stream its live tail.
+            let run_id = match param_string(&params, "run_id") {
+                Ok(raw) => raw.to_owned(),
+                Err(err) => {
+                    send_frame(&writer, &err_frame(id, err)).await;
+                    return;
+                }
+            };
+            let subscribe_result = match service.subscribe_run(&run_id) {
+                Some((backlog, receiver)) => {
+                    let writer_for_events = Arc::clone(&writer);
+                    let request_id = owner.request_id;
+                    let forwarder = tokio::spawn(async move {
+                        // Replay the captured backlog first, then tail live.
+                        // The pair is gapless and duplicate-free (see service).
+                        for env in backlog {
+                            let frame = ServerFrame::Event {
+                                id: request_id,
+                                data: serde_json::to_value(&env).unwrap_or(Value::Null),
+                            };
+                            let mut w = writer_for_events.lock().await;
+                            if write_frame(&mut w, &frame).await.is_err() {
+                                return;
+                            }
+                        }
+                        let mut receiver = receiver;
+                        loop {
+                            match receiver.recv().await {
+                                Ok(env) => {
+                                    let frame = ServerFrame::Event {
+                                        id: request_id,
+                                        data: serde_json::to_value(&env).unwrap_or(Value::Null),
+                                    };
+                                    let mut w = writer_for_events.lock().await;
+                                    if write_frame(&mut w, &frame).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                // Lagged past the ring: the client must resync
+                                // from `read_session_snapshot`; end this stream.
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                                // Run ended, sender dropped: the terminal state
+                                // is persisted; end this stream cleanly.
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    });
+                    let _ = forwarder.await;
+                    ok(serde_json::json!({ "subscribed": true, "run_id": run_id }))
+                }
+                None => Err(DesktopError::new(
+                    "run_not_active",
+                    format!("No active run matches '{run_id}'; read its persisted state instead"),
+                )),
+            };
+            subscribe_result
+        }
         _ => Err(DesktopError::new(
             "unknown_method",
             format!("Unknown helper method '{method}'"),
