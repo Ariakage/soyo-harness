@@ -626,18 +626,17 @@ impl IndexDir {
             // scopes; only the client/issuer continuity check is skipped.
             None => None,
         };
-        if let Some(old) = &old {
-            if (!old.client_id.is_empty() && old.client_id != credentials.client_id)
+        if let Some(old) = &old
+            && ((!old.client_id.is_empty() && old.client_id != credentials.client_id)
                 || old
                     .issuer
                     .as_ref()
-                    .is_some_and(|issuer| Some(issuer) != credentials.issuer.as_ref())
-            {
-                return Err(error(
-                    "credential_scope",
-                    "OAuth client or issuer differs from the bound credential",
-                ));
-            }
+                    .is_some_and(|issuer| Some(issuer) != credentials.issuer.as_ref()))
+        {
+            return Err(error(
+                "credential_scope",
+                "OAuth client or issuer differs from the bound credential",
+            ));
         }
         let mut known = match &old {
             Some(old) => CredentialValue::OAuth(old.clone()).secrets()?,
