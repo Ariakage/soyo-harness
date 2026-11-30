@@ -969,10 +969,15 @@ impl Policy {
             } else if let Ok(rel) = root.strip_prefix(&self.workspace) {
                 crate::config::canonicalize_deepest(&child_ws.join(rel))
             } else {
-                // Roots outside the parent workspace (e.g. explicit additional
-                // read roots) are inherited unchanged; the parent already had
-                // them, so this is not an escalation.
-                root.clone()
+                // Roots outside the parent workspace (e.g. configured
+                // `permissions.additional_roots`) are NOT inherited. The child
+                // is confined to its own workspace plus explicit
+                // `allowed_paths` (subagents.md), so an outside root would
+                // either widen the child past that confinement or make the
+                // restricted read-root construction fail outright, which
+                // previously broke every un-narrowed child whenever any
+                // outside additional root was configured (`G-10`).
+                continue;
             };
             if !parent_mapped_roots.contains(&mapped) {
                 parent_mapped_roots.push(mapped);

@@ -489,3 +489,46 @@ fn a_plan_only_merge_journal_from_a_pre_write_crash_is_discarded() {
         "v2\n"
     );
 }
+
+#[test]
+fn outside_additional_roots_are_not_inherited_so_un_narrowed_children_build() {
+    // `G-10`: an outside-workspace additional root used to be inherited into
+    // the child unchanged, which made the restricted read-root construction
+    // fail for every child that did not narrow its paths. The child is
+    // confined to its workspace, so the root must simply not be inherited.
+    let parent_dir = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let child_dir = tempdir().unwrap();
+    fs::create_dir_all(parent_dir.path().join("src")).unwrap();
+    fs::create_dir_all(outside.path().join("shared")).unwrap();
+    let outside_canon = fs::canonicalize(outside.path()).unwrap();
+    let cfg_toml = format!("additional_roots = [\"{}\"]\n", outside.path().display());
+    let perm_cfg = PermissionConfig::from_toml(&cfg_toml).unwrap();
+    let parent_policy = Policy::new(parent_dir.path(), perm_cfg).unwrap();
+    assert!(
+        parent_policy.roots().contains(&outside_canon),
+        "the parent keeps its configured root"
+    );
+
+    let child_policy = parent_policy
+        .derive_for_subagent(child_dir.path(), true, &[], &[])
+        .unwrap();
+    assert!(
+        !child_policy
+            .roots()
+            .iter()
+            .any(|root| root.starts_with(&outside_canon)),
+        "the child must not inherit an outside root"
+    );
+    // The exact construction the supervisor performs for every isolated and
+    // read-only child must now succeed.
+    let files = crate::tools::read::ReadTools::new_restricted(
+        child_dir.path(),
+        child_policy.roots(),
+        crate::tools::read::ReadLimits::default(),
+    );
+    assert!(
+        files.is_ok(),
+        "restricted read roots must build for an un-narrowed child"
+    );
+}
