@@ -1039,14 +1039,16 @@ async fn sqlite_v1_migrates_to_v3_and_persists_step_verifications() {
     assert_eq!(loaded.id, legacy_goal.id);
     assert!(loaded.verifiers_confirmed());
 
-    // Confirm user_version upgraded through v2 to v3, the step_verifications
-    // table exists, and dispatches gained the delegation link column.
+    // Confirm user_version upgraded through every step to the current schema,
+    // the step_verifications table exists, dispatches gained the delegation
+    // link column, and both lease tables gained fencing generations.
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         let ver: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(ver, 3);
+        // v4 is the fencing-generation schema (`G-18`).
+        assert_eq!(ver, 4);
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='step_verifications'",
@@ -1583,7 +1585,8 @@ async fn sqlite_v2_migrates_to_v3_and_preserves_goals() {
     let ver: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(ver, 3);
+    // v4 is the fencing-generation schema (`G-18`).
+    assert_eq!(ver, 4);
     let has_subagent_id: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('dispatches') WHERE name='subagent_id'",
@@ -1592,4 +1595,85 @@ async fn sqlite_v2_migrates_to_v3_and_preserves_goals() {
         )
         .unwrap();
     assert_eq!(has_subagent_id, 1);
+}
+
+#[tokio::test]
+async fn goal_lease_generation_fences_off_a_superseded_worker() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let store = GoalStore::open(&root.path().join("data"), vec![]).unwrap();
+    let mut goal = record();
+    goal.workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let first = StepId::new();
+    let second = StepId::new();
+    goal.apply_plan(plan(first, second), "2026-11-12T00:01:00Z".into())
+        .unwrap();
+    goal.confirm_plan("2026-11-12T00:02:00Z".into()).unwrap();
+    let goal = store.create(goal).await.unwrap();
+
+    // worker-a holds a short lease, then stalls past its expiry.
+    let stalled = store
+        .acquire_lease(goal.id, "worker-a".into(), 1_000, Some(1_000))
+        .await
+        .unwrap();
+    assert_eq!(stalled.generation, 1);
+
+    // worker-b takes the expired lease over: a new generation starts.
+    let mut takeover = store
+        .acquire_lease(goal.id, "worker-b".into(), 3_000, Some(60_000))
+        .await
+        .unwrap();
+    assert_eq!(takeover.generation, stalled.generation + 1);
+
+    // The stalled worker waking up cannot resurrect its lease: renewing with
+    // the old generation fails even though the owner row is the same shape.
+    let mut zombie = stalled.clone();
+    assert_eq!(
+        store
+            .renew_lease(&mut zombie, 3_100, Some(60_000))
+            .await
+            .unwrap_err()
+            .0
+            .code,
+        "goal_lease_lost"
+    );
+    store
+        .renew_lease(&mut takeover, 3_100, Some(60_000))
+        .await
+        .unwrap();
+
+    // It can no longer start a step either.
+    assert!(store
+        .begin_dispatch(&stalled, RunId::new(), 3_200, "2026-11-12T00:05:00Z".into())
+        .await
+        .is_err());
+
+    // The new owner drives the step; the stale generation can never finish it.
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_dispatch(&takeover, run_id, 3_300, "2026-11-12T00:06:00Z".into())
+        .await
+        .unwrap();
+    store.mark_running(&dispatch, &takeover, 3_400).await.unwrap();
+    let metrics = RunMetrics::default();
+    let now = "2026-11-12T00:07:00Z".to_owned();
+    assert_eq!(
+        store
+            .finish_dispatch(
+                &zombie,
+                &dispatch,
+                summary(run_id, &now),
+                &metrics,
+                now.clone(),
+            )
+            .await
+            .unwrap_err()
+            .0
+            .code,
+        "goal_lease_lost"
+    );
+    store
+        .finish_dispatch(&takeover, &dispatch, summary(run_id, &now), &metrics, now)
+        .await
+        .unwrap();
 }

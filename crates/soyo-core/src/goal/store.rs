@@ -22,7 +22,7 @@ use std::{
 };
 
 const DATABASE_NAME: &str = "goals.sqlite3";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const APPLICATION_ID: i64 = 0x5347_4f31;
 const MAX_GOAL_ROWS: usize = 512;
 const V1_TO_V2_MIGRATION: &str = r#"
@@ -43,6 +43,14 @@ CREATE INDEX IF NOT EXISTS step_verifications_lookup
 const V2_TO_V3_MIGRATION: &str = r#"
 ALTER TABLE dispatches ADD COLUMN subagent_id TEXT;
 "#;
+/// v4 adds fencing generations to both lease tables (`G-18`). Every takeover
+/// by a different owner bumps the generation, so a superseded worker that
+/// wakes up after its lease was stolen fails every lease check instead of
+/// silently reviving its own lease next to the new owner.
+const V3_TO_V4_MIGRATION: &str = r#"
+ALTER TABLE leases ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE workspace_leases ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
+"#;
 const SCHEMA: &str = r#"
 CREATE TABLE goals (
     id TEXT PRIMARY KEY,
@@ -57,13 +65,15 @@ CREATE INDEX goals_status ON goals(status, revision);
 CREATE TABLE leases (
     goal_id TEXT PRIMARY KEY REFERENCES goals(id) ON DELETE CASCADE,
     owner TEXT NOT NULL,
-    expires_at_ms INTEGER NOT NULL
+    expires_at_ms INTEGER NOT NULL,
+    generation INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE workspace_leases (
     workspace TEXT PRIMARY KEY,
     goal_id TEXT NOT NULL,
     owner TEXT NOT NULL,
-    expires_at_ms INTEGER NOT NULL
+    expires_at_ms INTEGER NOT NULL,
+    generation INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE dispatches (
     goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
@@ -122,6 +132,11 @@ pub struct GoalLease {
     pub goal_id: GoalId,
     pub owner: String,
     pub expires_at_ms: u64,
+    /// Fencing generation (`G-18`). A takeover by another owner increments it,
+    /// so every write path that presents an older generation is refused —
+    /// a suspended worker that wakes up after its lease was taken over cannot
+    /// renew, finish or otherwise drive the Goal alongside the new owner.
+    pub generation: u64,
 }
 
 #[derive(Clone)]
@@ -247,18 +262,23 @@ fn active_lease(
     connection: &Connection,
     goal_id: GoalId,
     owner: &str,
+    generation: u64,
     now_ms: u64,
 ) -> Result<(), BoundaryError> {
-    let lease: Option<(String, u64)> = connection
+    let lease: Option<(String, u64, u64)> = connection
         .query_row(
-            "SELECT owner,expires_at_ms FROM leases WHERE goal_id=?1",
+            "SELECT owner,expires_at_ms,generation FROM leases WHERE goal_id=?1",
             [id(goal_id.0)],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(sql_error)?;
     match lease {
-        Some((current, until)) if current == owner && until > now_ms => Ok(()),
+        Some((current, until, current_generation))
+            if current == owner && current_generation == generation && until > now_ms =>
+        {
+            Ok(())
+        }
         Some(_) => Err(storage("goal_leased", "Goal is owned by another worker")),
         None => Err(storage("goal_lease_lost", "Goal worker lease is missing")),
     }
@@ -434,6 +454,11 @@ impl GoalStore {
                     .execute_batch(V2_TO_V3_MIGRATION)
                     .map_err(sql_error)?;
             }
+            if version <= 3 {
+                transaction
+                    .execute_batch(V3_TO_V4_MIGRATION)
+                    .map_err(sql_error)?;
+            }
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(sql_error)?;
@@ -583,16 +608,26 @@ impl GoalStore {
                 .map_err(sql_error)?;
             let record = load_connection(&transaction, goal_id)?;
             let workspace = record.workspace.to_string_lossy().into_owned();
-            let current: Option<(String, u64)> = transaction
+            let current: Option<(String, u64, u64)> = transaction
                 .query_row(
-                    "SELECT owner,expires_at_ms FROM leases WHERE goal_id=?1",
+                    "SELECT owner,expires_at_ms,generation FROM leases WHERE goal_id=?1",
                     [id(goal_id.0)],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(sql_error)?;
-            if let Some((current, until)) = current
-                && current != owner
+            // Fencing (`G-18`): a takeover by a different owner always starts a
+            // new generation, whether the previous lease had already expired or
+            // was still live (an expired same-owner re-acquire keeps it).
+            let generation = match &current {
+                Some((current_owner, _, current_generation)) if current_owner == &owner => {
+                    *current_generation
+                }
+                Some((_, _, current_generation)) => current_generation.saturating_add(1),
+                None => 1,
+            };
+            if let Some((current_owner, until, _)) = current
+                && current_owner != owner
                 && until > now_ms
             {
                 return Err(storage("goal_leased", "Goal is owned by another worker"));
@@ -616,14 +651,25 @@ impl GoalStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO leases(goal_id,owner,expires_at_ms) VALUES(?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET owner=excluded.owner,expires_at_ms=excluded.expires_at_ms",
-                    params![id(goal_id.0), owner.clone(), i64::try_from(expires).unwrap_or(i64::MAX)],
+                    "INSERT INTO leases(goal_id,owner,expires_at_ms,generation) VALUES(?1,?2,?3,?4) ON CONFLICT(goal_id) DO UPDATE SET owner=excluded.owner,expires_at_ms=excluded.expires_at_ms,generation=excluded.generation",
+                    params![
+                        id(goal_id.0),
+                        owner.clone(),
+                        i64::try_from(expires).unwrap_or(i64::MAX),
+                        i64::try_from(generation).unwrap_or(i64::MAX)
+                    ],
                 )
                 .map_err(sql_error)?;
             transaction
                 .execute(
-                    "INSERT INTO workspace_leases(workspace,goal_id,owner,expires_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(workspace) DO UPDATE SET goal_id=excluded.goal_id,owner=excluded.owner,expires_at_ms=excluded.expires_at_ms",
-                    params![workspace, id(goal_id.0), owner, i64::try_from(expires).unwrap_or(i64::MAX)],
+                    "INSERT INTO workspace_leases(workspace,goal_id,owner,expires_at_ms,generation) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(workspace) DO UPDATE SET goal_id=excluded.goal_id,owner=excluded.owner,expires_at_ms=excluded.expires_at_ms,generation=excluded.generation",
+                    params![
+                        workspace,
+                        id(goal_id.0),
+                        owner,
+                        i64::try_from(expires).unwrap_or(i64::MAX),
+                        i64::try_from(generation).unwrap_or(i64::MAX)
+                    ],
                 )
                 .map_err(sql_error)?;
             transaction.commit().map_err(sql_error)?;
@@ -631,6 +677,7 @@ impl GoalStore {
                 goal_id,
                 owner,
                 expires_at_ms: expires,
+                generation,
             })
         })
         .await
@@ -641,20 +688,29 @@ impl GoalStore {
         let connection = self.connection.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         tokio::task::spawn_blocking(move || {
             let connection = connection
                 .lock()
                 .map_err(|_| storage("goal_storage", "Goal database lock poisoned"))?;
             connection
                 .execute(
-                    "DELETE FROM leases WHERE goal_id=?1 AND owner=?2",
-                    params![id(goal_id.0), owner.clone()],
+                    "DELETE FROM leases WHERE goal_id=?1 AND owner=?2 AND generation=?3",
+                    params![
+                        id(goal_id.0),
+                        owner.clone(),
+                        i64::try_from(generation).unwrap_or(i64::MAX)
+                    ],
                 )
                 .map_err(sql_error)?;
             connection
                 .execute(
-                    "DELETE FROM workspace_leases WHERE goal_id=?1 AND owner=?2",
-                    params![id(goal_id.0), owner],
+                    "DELETE FROM workspace_leases WHERE goal_id=?1 AND owner=?2 AND generation=?3",
+                    params![
+                        id(goal_id.0),
+                        owner,
+                        i64::try_from(generation).unwrap_or(i64::MAX)
+                    ],
                 )
                 .map_err(sql_error)?;
             Ok(())
@@ -677,17 +733,19 @@ impl GoalStore {
         let connection = self.connection.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         tokio::task::spawn_blocking(move || {
             let connection = connection
                 .lock()
                 .map_err(|_| storage("goal_storage", "Goal database lock poisoned"))?;
             let changed = connection
                 .execute(
-                    "UPDATE leases SET expires_at_ms=?3 WHERE goal_id=?1 AND owner=?2",
+                    "UPDATE leases SET expires_at_ms=?3 WHERE goal_id=?1 AND owner=?2 AND generation=?4",
                     params![
                         id(goal_id.0),
                         owner.clone(),
-                        i64::try_from(expires).unwrap_or(i64::MAX)
+                        i64::try_from(expires).unwrap_or(i64::MAX),
+                        i64::try_from(generation).unwrap_or(i64::MAX)
                     ],
                 )
                 .map_err(sql_error)?;
@@ -696,11 +754,12 @@ impl GoalStore {
             }
             let changed = connection
                 .execute(
-                    "UPDATE workspace_leases SET expires_at_ms=?3 WHERE goal_id=?1 AND owner=?2",
+                    "UPDATE workspace_leases SET expires_at_ms=?3 WHERE goal_id=?1 AND owner=?2 AND generation=?4",
                     params![
                         id(goal_id.0),
                         owner.clone(),
-                        i64::try_from(expires).unwrap_or(i64::MAX)
+                        i64::try_from(expires).unwrap_or(i64::MAX),
+                        i64::try_from(generation).unwrap_or(i64::MAX)
                     ],
                 )
                 .map_err(sql_error)?;
@@ -726,6 +785,7 @@ impl GoalStore {
         let secrets = self.secrets.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         tokio::task::spawn_blocking(move || {
             let mut connection = connection
                 .lock()
@@ -733,7 +793,7 @@ impl GoalStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            active_lease(&transaction, goal_id, &owner, now_ms)?;
+            active_lease(&transaction, goal_id, &owner, generation, now_ms)?;
             let mut record = load_connection(&transaction, goal_id)?;
             if record.status != GoalStatus::Ready {
                 return Err(storage(
@@ -800,6 +860,7 @@ impl GoalStore {
         let connection = self.connection.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         let step_id = dispatch.step_id;
         let attempt = dispatch.attempt;
         tokio::task::spawn_blocking(move || {
@@ -809,7 +870,7 @@ impl GoalStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            active_lease(&transaction, goal_id, &owner, now_ms)?;
+            active_lease(&transaction, goal_id, &owner, generation, now_ms)?;
             let changed = transaction
                 .execute(
                     "UPDATE dispatches SET state='running' WHERE goal_id=?1 AND step_id=?2 AND attempt=?3 AND state='intent'",
@@ -842,6 +903,7 @@ impl GoalStore {
         let secrets = self.secrets.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         let step_id = dispatch.step_id;
         let attempt = dispatch.attempt;
         let run_id = dispatch.run_id;
@@ -854,15 +916,18 @@ impl GoalStore {
                 .map_err(sql_error)?;
             // This is part of the active attempt's own bookkeeping, so an
             // owner match is enough; expiry must not strand a running attempt.
-            let current: Option<String> = transaction
+            let current: Option<(String, u64)> = transaction
                 .query_row(
-                    "SELECT owner FROM leases WHERE goal_id=?1",
+                    "SELECT owner,generation FROM leases WHERE goal_id=?1",
                     [id(goal_id.0)],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sql_error)?;
-            if current.as_deref() != Some(owner.as_str()) {
+            if current.as_ref().map(|(current_owner, current_generation)| {
+                current_owner == &owner && *current_generation == generation
+            }) != Some(true)
+            {
                 return Err(storage("goal_lease_lost", "Goal worker lease was lost"));
             }
             let mut record = load_connection(&transaction, goal_id)?;
@@ -943,6 +1008,7 @@ impl GoalStore {
         let secrets = self.secrets.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         let step_id = dispatch.step_id;
         let attempt = dispatch.attempt;
         let run_id = dispatch.run_id;
@@ -953,15 +1019,18 @@ impl GoalStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            let current: Option<String> = transaction
+            let current: Option<(String, u64)> = transaction
                 .query_row(
-                    "SELECT owner FROM leases WHERE goal_id=?1",
+                    "SELECT owner,generation FROM leases WHERE goal_id=?1",
                     [id(goal_id.0)],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sql_error)?;
-            if current.as_deref() != Some(owner.as_str()) {
+            if current.as_ref().map(|(current_owner, current_generation)| {
+                current_owner == &owner && *current_generation == generation
+            }) != Some(true)
+            {
                 return Err(storage("goal_lease_lost", "Goal worker lease was lost"));
             }
             let mut record = load_connection(&transaction, goal_id)?;
@@ -1055,6 +1124,7 @@ impl GoalStore {
         let metrics = metrics.clone();
         let goal_id = lease.goal_id;
         let owner = lease.owner.clone();
+        let generation = lease.generation;
         let step_id = dispatch.step_id;
         let attempt = dispatch.attempt;
         tokio::task::spawn_blocking(move || {
@@ -1064,15 +1134,18 @@ impl GoalStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            let current: Option<String> = transaction
+            let current: Option<(String, u64)> = transaction
                 .query_row(
-                    "SELECT owner FROM leases WHERE goal_id=?1",
+                    "SELECT owner,generation FROM leases WHERE goal_id=?1",
                     [id(goal_id.0)],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sql_error)?;
-            if current.as_deref() != Some(owner.as_str()) {
+            if current.as_ref().map(|(current_owner, current_generation)| {
+                current_owner == &owner && *current_generation == generation
+            }) != Some(true)
+            {
                 return Err(storage("goal_lease_lost", "Goal worker lease was lost"));
             }
             let mut record = load_connection(&transaction, goal_id)?;
