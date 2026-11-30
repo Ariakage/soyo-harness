@@ -275,6 +275,9 @@ pub struct McpClient {
     /// SEP-2663 tasks extension opt-in. Only when `true` does the client
     /// advertise the extension and accept task-shaped responses.
     tasks_enabled: bool,
+    /// Serializes `respond_task` validate-then-update exchanges so the
+    /// outstanding-keys check and the update observe one consistent snapshot.
+    task_update_lock: tokio::sync::Mutex<()>,
 }
 
 struct NotificationTask(JoinHandle<()>);
@@ -526,6 +529,7 @@ impl McpClient {
             limits,
             notifications: None,
             tasks_enabled,
+            task_update_lock: tokio::sync::Mutex::new(()),
         };
         client.start_notifications(cancel).await?;
         Ok(client)
@@ -1006,7 +1010,9 @@ impl McpClient {
             .map_err(|failure| tool_failure(failure, attempted.load(Ordering::Acquire)))?
             .map_err(|failure| tool_failure(service_error(failure), true))?;
         match response {
-            CallToolResponse::Task(created) if self.tasks_enabled => {
+            CallToolResponse::Task(created)
+                if self.tasks_enabled && self.server_capabilities().tasks =>
+            {
                 // SEP-2663: server materialized a task instead of a final
                 // result. Surface a bounded handle; completion is observed
                 // via tasks/get, not by replaying the tool call.

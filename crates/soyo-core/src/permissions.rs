@@ -321,6 +321,7 @@ impl Operation {
                             | ToolEffect::BrowserRead
                             | ToolEffect::BrowserWrite
                             | ToolEffect::ExternalReadOnly
+                            | ToolEffect::ExternalUnknown
                     )
                 {
                     return Err(failure(
