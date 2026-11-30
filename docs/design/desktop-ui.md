@@ -179,6 +179,7 @@
   ```
 - **[desktop-ui.pen](desktop-ui.pen)**：经 Pencil MCP 维护的仓库内 `.pen` 设计源文件（`mode: ["dark", "light"]` 48 项设计 Token 变量、绑定率 100%，含 15 帧 Soyo Dark 与右移 `+4560px` 并排的 15 帧 Soyo Light 共 **30 个画板**，其中 `15 · Settings — Experimental` / `Light`（卡片高 `560px`）同步呈现 `js_repl`、`F-09`（`subagents`）、`F-16`（`routing`）与 `F-17`（`code_intel`）共 4 项实验开关及布局；`.pen` 为加密格式，须通过 Pencil MCP 编辑并调用 `save` 落盘，不可用文本工具直改）。
 - **[error-states.fig](error-states.fig)**：桌面端错误呈现（内联条与运行失败卡片）的独立 OpenPencil 设计稿，以 `.fig` 归档——OpenPencil 0.17.0 只能读取 `.pen`、无法写回，pen.dev 同步不可用；包含 `Error — Rate limit (dark)` 与 `Error — Rate limit (light)` 两个 `1280 × 720` 画板，实机渲染见 §7.2。
+- **[model-picker.fig](model-picker.fig)**：桌面端模型配置弹出层（`Model profile`，含 `baff6b3` 新增的 `Reasoning effort` 行）的独立 OpenPencil 设计稿，同样以 `.fig` 归档（OpenPencil 0.17.0 无法写回 `.pen`，pen.dev 同步不可用）；包含 `Model picker — effort (dark)` 与 `Model picker — effort (light)` 两个 `1280 × 720` 画板，镜像 §7.2 的实机截图。
 
 ### 7.2 桌面 UI 实机渲染截图（`docs/design/screenshots/desktop/`）
 
@@ -217,6 +218,12 @@
 | 场景与断点 | Soyo Dark | Soyo Light |
 | :--- | :--- | :--- |
 | 错误内联条 + 运行失败卡片（`1280×840`） | [model-error-dark-1280x840.png](screenshots/desktop/model-error-dark-1280x840.png) | [model-error-light-1280x840.png](screenshots/desktop/model-error-light-1280x840.png) |
+
+模型配置弹出层思考强度（2026-11-30 起，`baff6b3`）：Home 空态点击 `Model · Effort` 胶囊向上打开 `Model profile` 弹层，依次为 `anthropic-official` · `claude-sonnet-4-5`（当前项带勾选）、`openai-responses` · `gpt-5.2`、分隔线、`Reasoning effort`（当前 `Medium`）、分隔线、`Manage profiles…`；设计稿归档于 [model-picker.fig](model-picker.fig)，实机截图：
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 模型配置弹出层 · Reasoning effort（`1280×840`） | [model-picker-effort-dark-1280x840.png](screenshots/desktop/model-picker-effort-dark-1280x840.png) | [model-picker-effort-light-1280x840.png](screenshots/desktop/model-picker-effort-light-1280x840.png) |
 
 ---
 
