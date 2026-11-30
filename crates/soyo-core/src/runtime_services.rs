@@ -2191,8 +2191,8 @@ mod credential_injection_tests {
     use super::*;
     use crate::credentials::settings::GrantConfig;
     use crate::credentials::{
-        CredentialGrant, CredentialValue, CredentialStore, GrantRunKind, GrantStore, SecretValue,
-        STDIO_CREDENTIAL_AUDIENCE,
+        CredentialGrant, CredentialStore, CredentialValue, GrantRunKind, GrantStore,
+        STDIO_CREDENTIAL_AUDIENCE, SecretValue,
     };
     use crate::mcp::config::StdioMcpSettings;
 
@@ -2236,7 +2236,11 @@ mod credential_injection_tests {
                 .collect(),
         }
     }
-    fn grant_config(reference: crate::credentials::CredentialRef, server_id: &str, tools: &[&str]) -> GrantConfig {
+    fn grant_config(
+        reference: crate::credentials::CredentialRef,
+        server_id: &str,
+        tools: &[&str],
+    ) -> GrantConfig {
         GrantConfig {
             reference: reference.to_string(),
             server_id: server_id.into(),
@@ -2319,7 +2323,10 @@ mod credential_injection_tests {
         // Wrong server id: the config grant must not authorize.
         settings.credential_grants = vec![grant_config(reference, "other", &[])];
         assert_eq!(
-            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            inject(&settings, &local, workspace.path())
+                .unwrap_err()
+                .0
+                .code,
             "credential_grant_denied"
         );
         // Tool filter uses the server name at launch planning time.
@@ -2327,7 +2334,10 @@ mod credential_injection_tests {
         inject(&settings, &local, workspace.path()).unwrap();
         settings.credential_grants = vec![grant_config(reference, "local", &["some_tool"])];
         assert_eq!(
-            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            inject(&settings, &local, workspace.path())
+                .unwrap_err()
+                .0
+                .code,
             "credential_grant_denied"
         );
         // Wrong run kind never authorizes injection.
@@ -2335,7 +2345,10 @@ mod credential_injection_tests {
         profile_only.run_kinds = [GrantRunKind::Profile].into_iter().collect();
         settings.credential_grants = vec![profile_only];
         assert_eq!(
-            inject(&settings, &local, workspace.path()).unwrap_err().0.code,
+            inject(&settings, &local, workspace.path())
+                .unwrap_err()
+                .0
+                .code,
             "credential_grant_denied"
         );
     }

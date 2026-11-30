@@ -113,7 +113,12 @@ mod tests {
             (GrantRunKind::Tool, "alpha", Some("local"), Some("ws_ok")),
             (GrantRunKind::Profile, "beta", Some("local"), Some("ws_ok")),
             (GrantRunKind::Profile, "alpha", Some("other"), Some("ws_ok")),
-            (GrantRunKind::Profile, "alpha", Some("local"), Some("ws_other")),
+            (
+                GrantRunKind::Profile,
+                "alpha",
+                Some("local"),
+                Some("ws_other"),
+            ),
             (GrantRunKind::Profile, "alpha", Some("local"), None),
         ] {
             assert!(

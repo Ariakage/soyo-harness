@@ -555,8 +555,7 @@ mod tests {
         .with_issuer(Some("https://issuer.invalid".into()))
     }
     fn access_token(credentials: &StoredCredentials) -> String {
-        serde_json::to_value(credentials.token_response.as_ref().unwrap()).unwrap()
-            ["access_token"]
+        serde_json::to_value(credentials.token_response.as_ref().unwrap()).unwrap()["access_token"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -583,9 +582,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let record_path = store
-            .protected_path()
-            .join(format!("{reference}.json"));
+        let record_path = store.protected_path().join(format!("{reference}.json"));
         let raw = std::fs::read_to_string(&record_path).unwrap();
         assert!(!raw.contains("old-access"));
 
@@ -597,14 +594,23 @@ mod tests {
 
         // The backend holds the new material; the file record holds neither old
         // nor new plaintext.
-        let stored = backend.items.lock().unwrap().get(&reference).cloned().unwrap();
+        let stored = backend
+            .items
+            .lock()
+            .unwrap()
+            .get(&reference)
+            .cloned()
+            .unwrap();
         let MaterialRecord::OAuth { credentials } = stored else {
             panic!("wrong material kind");
         };
         assert_eq!(access_token(&credentials), "new-access");
         let raw = std::fs::read_to_string(&record_path).unwrap();
         for value in ["old-access", "old-refresh", "new-access", "new-refresh"] {
-            assert!(!raw.contains(value), "plaintext {value} leaked into the record");
+            assert!(
+                !raw.contains(value),
+                "plaintext {value} leaked into the record"
+            );
         }
 
         // resolve reads the backend, so it agrees with the refresh.
@@ -649,9 +655,7 @@ mod tests {
         // Reproduce the pre-fix state: backend copy gone, inline material left
         // in the file record by the old save path.
         backend.items.lock().unwrap().clear();
-        let record_path = store
-            .protected_path()
-            .join(format!("{reference}.json"));
+        let record_path = store.protected_path().join(format!("{reference}.json"));
         let mut record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
         record["material"] = serde_json::json!({

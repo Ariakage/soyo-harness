@@ -30,7 +30,12 @@ fn command(root: &Path, home: &Path) -> Command {
     command
 }
 
-fn write_config(root: &Path, base_url: &str, reference: &str, grant_server: Option<&str>) -> PathBuf {
+fn write_config(
+    root: &Path,
+    base_url: &str,
+    reference: &str,
+    grant_server: Option<&str>,
+) -> PathBuf {
     let mut config = format!(
         "schema_version = 1\n\
          [defaults]\n\
@@ -120,7 +125,12 @@ fn run_cli(root: &Path, home: &Path, config: &Path) -> std::process::Output {
     command(root, home)
         .arg("--config")
         .arg(config)
-        .args(["--output", "json", "run", "Reply with the single word: done"])
+        .args([
+            "--output",
+            "json",
+            "run",
+            "Reply with the single word: done",
+        ])
         .output()
         .unwrap()
 }
@@ -206,7 +216,12 @@ fn profile_api_key_ref_is_authorized_by_a_host_config_grant() {
     let reference = seed_profile_key(home.path(), &url);
     // G-02: the host-configured grant alone authorizes — no persisted record
     // and no `grant-list` materialization involved.
-    let config = write_config(root.path(), &url, &reference.to_string(), Some("profile-test"));
+    let config = write_config(
+        root.path(),
+        &url,
+        &reference.to_string(),
+        Some("profile-test"),
+    );
     let output = run_cli(root.path(), home.path(), &config);
     assert!(
         output.status.success(),
