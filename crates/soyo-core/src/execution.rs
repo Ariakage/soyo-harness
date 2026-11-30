@@ -457,6 +457,47 @@ pub fn probe_host_environment(configured_backend: BackendKind) -> HostEnvironmen
     }
 }
 
+/// Candidate roots for the private runtime (sandbox scratch) directory, in
+/// preference order: the `SOYO_RUNTIME_DIR` override (with the pre-rename
+/// `SAYA_RUNTIME_DIR` fallback), the platform temp directory, then `/var/tmp`.
+///
+/// The override is created on demand and still has to pass
+/// [`select_runtime_base`]'s containment checks; a rejected override falls
+/// back silently instead of failing the run. Setting it to a path on a
+/// roomier volume keeps sandbox scratch off the system disk.
+fn runtime_base_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(root) = std::env::var_os("SOYO_RUNTIME_DIR")
+        .or_else(|| std::env::var_os("SAYA_RUNTIME_DIR"))
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        let _ = fs::create_dir_all(&root);
+        candidates.push(root);
+    }
+    candidates.push(std::env::temp_dir());
+    candidates.push(PathBuf::from("/var/tmp"));
+    candidates
+}
+
+/// Pick the first candidate that canonicalizes and lies outside the workspace
+/// (for non-browser environments) and every writable root, so the private
+/// runtime directory can never shadow or leak into agent-writable paths.
+fn select_runtime_base(
+    candidates: &[PathBuf],
+    workspace: &Path,
+    write_roots: &[PathBuf],
+    browser: bool,
+) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .find(|path| {
+            (browser || !path.starts_with(workspace))
+                && !write_roots.iter().any(|root| path.starts_with(root))
+        })
+}
+
 pub fn prepare(policy: &SandboxPolicy) -> Result<PreparedEnvironment, BoundaryError> {
     let mut policy = policy.clone();
     policy.workspace = existing_directory(&policy.workspace)?;
@@ -626,9 +667,18 @@ pub fn prepare(policy: &SandboxPolicy) -> Result<PreparedEnvironment, BoundaryEr
     }
     policy.backend = backend;
     let browser = policy.browser.is_some();
-    let base = [std::env::temp_dir(), PathBuf::from("/var/tmp")].into_iter().filter_map(|path| fs::canonicalize(path).ok()).find(|path| {
-        (browser || !path.starts_with(&policy.workspace)) && !policy.write_roots.iter().any(|root| path.starts_with(root))
-    }).ok_or_else(|| failure("unsupported_fs_policy", "no private runtime directory is available outside the workspace and writable roots"))?;
+    let base = select_runtime_base(
+        &runtime_base_candidates(),
+        &policy.workspace,
+        &policy.write_roots,
+        browser,
+    )
+    .ok_or_else(|| {
+        failure(
+            "unsupported_fs_policy",
+            "no private runtime directory is available outside the workspace and writable roots",
+        )
+    })?;
     let run_id = uuid::Uuid::now_v7();
     #[cfg(target_os = "linux")]
     let runtime_id = if matches!(&policy.network, NetworkPolicy::LoopbackPort { .. }) {
@@ -1472,6 +1522,68 @@ mod tests {
         let runtime = environment.runtime_directory().to_path_buf();
         environment.cleanup().expect("host channel cleanup");
         assert!(!runtime.exists());
+    }
+
+    #[test]
+    fn runtime_base_selection_prefers_the_override_and_enforces_containment() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let override_root = tempfile::tempdir().expect("override root");
+        let write_root = tempfile::tempdir().expect("write root");
+        let override_canon = override_root.path().canonicalize().unwrap();
+        let workspace_canon = workspace.path().canonicalize().unwrap();
+        let write_canon = write_root.path().canonicalize().unwrap();
+        let candidates = [
+            override_root.path().to_path_buf(),
+            workspace.path().to_path_buf(),
+            std::env::temp_dir(),
+        ];
+        // The override wins when it is outside the workspace and writable roots.
+        assert_eq!(
+            select_runtime_base(
+                &candidates,
+                &workspace_canon,
+                std::slice::from_ref(&write_canon),
+                false
+            ),
+            Some(override_canon.clone())
+        );
+        // A candidate inside the workspace or a writable root is skipped.
+        assert_eq!(
+            select_runtime_base(
+                &[workspace.path().to_path_buf()],
+                &workspace_canon,
+                &[],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            select_runtime_base(
+                &[
+                    write_root.path().to_path_buf(),
+                    override_root.path().to_path_buf()
+                ],
+                &workspace_canon,
+                &[write_canon],
+                false
+            ),
+            Some(override_canon)
+        );
+    }
+
+    #[test]
+    fn dropping_an_environment_reclaims_its_runtime_directory() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut policy = SandboxPolicy::workspace(workspace.path().into());
+        policy.backend = BackendKind::Host;
+        let environment = prepare(&policy).expect("host environment");
+        let runtime = environment.runtime_directory().to_path_buf();
+        assert!(runtime.exists(), "prepared runtime directory exists");
+        drop(environment);
+        assert!(
+            !runtime.exists(),
+            "dropping without cleanup reclaims the runtime directory"
+        );
     }
 
     #[test]

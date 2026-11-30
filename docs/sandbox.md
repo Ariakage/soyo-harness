@@ -110,6 +110,8 @@ HTTPS CONNECT 的授权粒度为主机／端口，隧道中的加密方法和路
 - 宿主把启动时已存在的配置、data、state、cache 和工作区 `.soyo/local` 加入原生保护集合，活动凭据引用使用的实际私有存储另行强制保护。`.soyo/skills` 的正文读取继续经过文件权限与后端根策略，发现过程使用[项目上下文规则](project-context.md)。
 - 仓库控制数据与工作区文件分开保护：内置文件工具把 `.git` 下的 `config`、`config.worktree`、`hooks/`、`info/` 及 worktree `gitdir` 链接指向的控制目录整体视为保护路径，任何权限模式下均拒绝读写；原生后端只对同一集合追加 deny-write——Seatbelt 编译对应写入拒绝，Bubblewrap 对这些路径叠加只读重绑定。沙箱内 `git status`、`git commit` 等常规操作保持可用，而 `git config`、hook 改写与 fsmonitor/filter 类自动命令注入被拒。`.git` 之外的普通文件不受影响。`HOME` 本身位于可写根内时，`~/.ssh`、`~/.gitconfig`、`~/.config/git` 及常见 shell 启动文件按同一集合处理。
 
+每个 Run 的私有 scratch（`saya-sandbox-<runtime-id>`）在系统临时目录中创建，候选根依次为：环境变量 `SOYO_RUNTIME_DIR`（旧名回退 `SAYA_RUNTIME_DIR`，目录不存在时自动创建）、平台临时目录、`/var/tmp`；第一个通过规范化且位于工作区与全部可写根之外的候选生效，被拒绝的覆盖值静默回退而非报错。把该变量指向空间充足的卷即可让沙箱 scratch 不落在系统盘。显式 `cleanup` 与 `Drop` 均会在确认所属进程已回收后删除该目录；进程被强杀时不执行清理，残留目录需要手工或运维回收。
+
 通用程序写入与外部编辑可能并发，执行记录保存实际结果。DEV-064 增加 Diff、检查点和恢复，具体文件一致性保证在该层验收。
 
 ## 资源与清理能力矩阵
