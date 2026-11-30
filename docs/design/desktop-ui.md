@@ -225,6 +225,13 @@
 | :--- | :--- | :--- |
 | 模型配置弹出层 · Reasoning effort（`1280×840`） | [model-picker-effort-dark-1280x840.png](screenshots/desktop/model-picker-effort-dark-1280x840.png) | [model-picker-effort-light-1280x840.png](screenshots/desktop/model-picker-effort-light-1280x840.png) |
 
+思考卡片归属（2026-12-01 起，`4f826df`/`7504744`）：每条回答的 `Thought` 草稿卡片固定在**对应回答上方**（按 `request_id` 归属），且跨轮累积——新消息开始时旧消息的思考卡片保留。截图来自实机窗口（深色主题，`1920×1280` 级窗口）：
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 多轮对话 · 每条回答保留自己的 Thought 卡片（实机） | [thinking-attached-dark.png](screenshots/desktop/thinking-attached-dark.png) | — |
+| 多轮对话 · 工具调用与思考按序归属（实机） | [thinking-attached-continued-dark.png](screenshots/desktop/thinking-attached-continued-dark.png) | — |
+
 ---
 
 ## 8. D-075／D-076 设计基线（已实施）
