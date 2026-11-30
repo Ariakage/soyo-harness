@@ -388,6 +388,10 @@ fn scan_workspace_manifest(
         .follow_links(false)
         .parents(false)
         .git_ignore(respect_gitignore)
+        // Both fork kinds apply the workspace's ignore rules consistently,
+        // including a directory copy of a workspace that is not a Git
+        // repository (`G-21`).
+        .require_git(false)
         .git_global(false)
         .git_exclude(false)
         .filter_entry(|entry| entry.file_name() != ".git");
@@ -473,7 +477,11 @@ fn copy_directory_workspace(
                 format!("cannot create child workspace dir: {err}"),
             )
         })?;
-    let manifest = scan_workspace_manifest(parent_workspace, protected_paths, false, limits)?;
+    // Ignored files never enter either fork kind: a directory copy matches the
+    // Git-worktree behavior so the same task sees the same files whichever
+    // fork applies (`G-21`), and ignored local state (secrets, build output)
+    // is never exposed to a child.
+    let manifest = scan_workspace_manifest(parent_workspace, protected_paths, true, limits)?;
     for (rel, entry) in &manifest {
         let src = parent_workspace.join(rel);
         let dst = child_dir.join(rel);
@@ -611,9 +619,9 @@ impl IsolatedWorkspace {
                 patch_truncated: false,
             });
         }
-        let respect_gitignore = self.kind == WorkspaceIsolationKind::GitWorktree;
-        let current_manifest =
-            scan_workspace_manifest(&self.child_dir, protected_paths, respect_gitignore, limits)?;
+        // Both fork kinds exclude ignored files at fork time, so both diffs
+        // must scan with the same posture (`G-21`).
+        let current_manifest = scan_workspace_manifest(&self.child_dir, protected_paths, true, limits)?;
         let mut all_paths = BTreeSet::new();
         all_paths.extend(self.base_manifest.keys().cloned());
         all_paths.extend(current_manifest.keys().cloned());
@@ -1107,21 +1115,13 @@ impl IsolatedWorkspace {
                 "read_only subagent workspaces cannot be reset",
             ));
         }
-        let respect_gitignore = self.kind == WorkspaceIsolationKind::GitWorktree;
-        // The parent scan uses the same gitignore posture this copy kind had
-        // at fork time, so ignored files that legitimately entered a
-        // directory copy are preserved rather than treated as zombie writes.
-        // The copy scan always ignores gitignore rules: ignored files never
-        // enter a git worktree fork, so any ignored content inside the copy
-        // is child-created by definition and must not survive the reset into
-        // the next generation — merge invisibility must not become a zombie
-        // shelter.
-        let parent_manifest = scan_workspace_manifest(
-            &self.parent_workspace,
-            protected_paths,
-            respect_gitignore,
-            limits,
-        )?;
+        // Both fork kinds exclude ignored files, so the parent scan applies
+        // the same posture everywhere. The copy scan always ignores gitignore
+        // rules: ignored content inside the copy is child-created by
+        // definition and must not survive the reset into the next generation
+        // — merge invisibility must not become a zombie shelter.
+        let parent_manifest =
+            scan_workspace_manifest(&self.parent_workspace, protected_paths, true, limits)?;
         let current = scan_workspace_manifest(&self.child_dir, protected_paths, false, limits)?;
         // Stage every mutation before applying any: contents are read into
         // memory bounded by the per-file limit, so a crash mid-reset leaves

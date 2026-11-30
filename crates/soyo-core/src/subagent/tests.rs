@@ -532,3 +532,34 @@ fn outside_additional_roots_are_not_inherited_so_un_narrowed_children_build() {
         "restricted read roots must build for an un-narrowed child"
     );
 }
+
+#[test]
+fn directory_copy_fork_excludes_gitignored_files_like_a_worktree_fork() {
+    // `G-21`: the two fork kinds previously disagreed about ignored files — a
+    // Git worktree fork silently dropped them, a directory copy included them.
+    // Both now exclude ignored paths, so a task sees the same files either way
+    // and ignored local state never reaches the child.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".gitignore"), "secret.env\nbuild/\n").unwrap();
+    fs::write(dir.path().join("kept.txt"), "keep\n").unwrap();
+    fs::write(dir.path().join("secret.env"), "s3cret\n").unwrap();
+    fs::create_dir_all(dir.path().join("build")).unwrap();
+    fs::write(dir.path().join("build/out.bin"), "artifact").unwrap();
+    let limits = SubagentLimits::default();
+    let ws = workspace::IsolatedWorkspace::create_isolated(dir.path(), &[], &[], &limits).unwrap();
+    assert_eq!(ws.kind, WorkspaceIsolationKind::DirectoryCopy);
+    assert!(ws.child_dir.join("kept.txt").exists());
+    assert!(
+        !ws.child_dir.join("secret.env").exists(),
+        "ignored files must not enter a directory-copy fork"
+    );
+    assert!(
+        !ws.child_dir.join("build").exists(),
+        "ignored directories must not enter a directory-copy fork"
+    );
+    assert!(
+        ws.base_manifest.keys().all(|path| path != "secret.env"
+            && !path.starts_with("build/")),
+        "ignored paths must not enter the fork baseline"
+    );
+}
