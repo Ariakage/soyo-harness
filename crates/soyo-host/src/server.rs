@@ -1472,7 +1472,7 @@ async fn dispatch(
                     return;
                 }
             };
-            let subscribe_result = match service.subscribe_run(&run_id) {
+            match service.subscribe_run(&run_id) {
                 Some((backlog, receiver)) => {
                     let writer_for_events = Arc::clone(&writer);
                     let request_id = owner.request_id;
@@ -1518,8 +1518,7 @@ async fn dispatch(
                     "run_not_active",
                     format!("No active run matches '{run_id}'; read its persisted state instead"),
                 )),
-            };
-            subscribe_result
+            }
         }
         _ => Err(DesktopError::new(
             "unknown_method",

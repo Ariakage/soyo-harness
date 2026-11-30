@@ -137,20 +137,20 @@ fn media_references(history: &[HistoryItem]) -> std::collections::BTreeSet<Strin
     out
 }
 
+/// One prepared media projection: the reference set it covers plus the
+/// rendered attachments for that request.
+type ProjectedMediaSnapshot = (
+    std::collections::BTreeSet<String>,
+    std::sync::Arc<crate::media::MediaAttachments>,
+);
+
 struct ProjectedMediaCounter<'a> {
     runtime: &'a AgentRuntime,
     session_id: crate::contract::SessionId,
     media_capabilities: crate::config::MediaCapabilities,
     inner: Option<&'a dyn context_builder::RequestCounter>,
     file_text: Option<&'a crate::file_text::FileTextContext>,
-    snapshot: std::sync::Arc<
-        Mutex<
-            Option<(
-                std::collections::BTreeSet<String>,
-                std::sync::Arc<crate::media::MediaAttachments>,
-            )>,
-        >,
-    >,
+    snapshot: std::sync::Arc<Mutex<Option<ProjectedMediaSnapshot>>>,
 }
 impl ProjectedMediaCounter<'_> {
     /// Attach the prepared media projection to one request.

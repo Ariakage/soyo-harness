@@ -777,7 +777,7 @@ fn policy_snapshot_records_workspace_protected_paths() -> Result<(), Box<dyn std
     let control = parent_canon.join(".soyo/local");
     std::fs::create_dir_all(&control)?;
     let policy = empty(parent.path())?;
-    let snapshot = policy.snapshot_for_subagent(&parent_canon, &[control.clone()])?;
+    let snapshot = policy.snapshot_for_subagent(&parent_canon, std::slice::from_ref(&control))?;
     assert!(
         snapshot
             .protected_paths

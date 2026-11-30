@@ -1252,7 +1252,6 @@ async fn orphan_cancel_covers_waiting_unknown_and_skips_terminal_rows() {
     // A completed task in the same session is untouched by the scan.
     let mut done = record();
     done.workspace = workspace;
-    let mut done = done;
     done.session_id = session_id;
     let done = store.create(done).await.unwrap();
     let lease = store

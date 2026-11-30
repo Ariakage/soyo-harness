@@ -712,10 +712,10 @@ fn split_buckets<'a>(snapshot: &'a SessionSnapshot) -> Vec<Bucket<'a>> {
                     }
                     next_run = next_run.saturating_add(1);
                 }
-                HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_) => {
-                    if text_run[index].is_none() && row.run.is_none() {
-                        text_run[index] = current.clone();
-                    }
+                HistoryItem::AssistantText(_) | HistoryItem::AssistantPartial(_)
+                    if text_run[index].is_none() && row.run.is_none() =>
+                {
+                    text_run[index] = current.clone();
                 }
                 _ => {}
             }

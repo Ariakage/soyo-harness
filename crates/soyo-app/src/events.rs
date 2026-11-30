@@ -389,19 +389,21 @@ pub fn timestamp() -> Result<String, BoundaryError> {
 /// credentials resolved dynamically during the run (MCP servers, profile
 /// references) are withheld from the journal exactly like a static secret.
 /// Callers must pass the returned registry in their `Launch`.
+///
+/// The journal writer, the durable event store it writes to, and the secret
+/// registry that redacts entries.
+type HeadlessJournal = (
+    Arc<EventWriter>,
+    Arc<dyn Store>,
+    Arc<soyo_core::credentials::SecretRegistry>,
+);
+
 pub fn headless(
     store: Arc<SqliteStore>,
     session: SessionId,
     run: RunId,
     secrets: Vec<String>,
-) -> Result<
-    (
-        Arc<EventWriter>,
-        Arc<dyn Store>,
-        Arc<soyo_core::credentials::SecretRegistry>,
-    ),
-    BoundaryError,
-> {
+) -> Result<HeadlessJournal, BoundaryError> {
     let registry = Arc::new(soyo_core::credentials::SecretRegistry::default());
     let writer = Arc::new(
         EventWriter::new(store, session, run, secrets, Arc::new(NullSink))
