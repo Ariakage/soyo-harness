@@ -83,7 +83,7 @@ G1 可在共享基础稳定后单独开发，G2 的执行依赖按[后续开发�
 
 - **模型与确认**：`GoalStep.delegate` 为可选 `{"subagent": true}`；`PlannedStep` 同样接受该字段，`goal plan` 草案与 `--plan-file` 均可提议。委派步骤**必须**同时具有宿主 `verifier`，否则 `GoalPlan::parse`／`apply_plan`／`GoalRecord::validate` 以 `invalid_goal` 拒绝；`goal set-verifier --clear` 也不能清除委派步骤的 verifier。计划替换或 verifier 修改仍清除 `confirmed_verifiers_digest` 并要求重新 `goal confirm`，与 D-080 的锁定语义一致。
 - **执行边界**：执行前要求 `[subagents] enabled = true` 与 `[tasks] enabled = true`，且 Goal／步骤模式不是 `PLAN`（`plan_write_denied`）；配置缺失在 `begin_dispatch` 之前失败，不会留下悬挂 dispatch。Goal worker 以 Goal 的会话、工作区、profile 与模式为父，经 `spawn_persistent_job` 创建 `run_kind = "subagent"` 的持久任务（D-110），子策略由 `Policy::derive_for_subagent` 从 Goal 当前策略逐级收紧，使用隔离工作区；宿主数据／状态／凭据目录等受保护路径不会进入子工作区拷贝。子 Agent 的 exec 仍受 Goal 继承的 `deny`／`ask`、权限模式与原生沙箱约束。
-- **等待与租约**：Goal worker 在自身 lease 心跳与暂停／取消轮询下，用与 D-110 相同的 `run_subagent_once` 驱动该任务。步骤的 Run 记录保留，`GoalStep.subagent_id` 与 `goals.sqlite3` schema v3 的 `dispatches.subagent_id` 共同记录关联；子 Agent 的模型请求、工具调用与活跃时间计入 Goal 预算。
+- **等待与租约**：Goal worker 在自身 lease 心跳与暂停／取消轮询下，用与 D-110 相同的 `run_subagent_once` 驱动该任务。步骤的 Run 记录保留，`GoalStep.subagent_id` 与 `goals.sqlite3` schema v3 的 `dispatches.subagent_id` 共同记录关联；子 Agent 的模型请求（含 review／compaction）、工具调用与活跃时间计入 Goal 预算，且 spawn 时按剩余预算实时封顶。
 - **宿主 verifier 闭环**：子 Agent 到达 `Completed` 后，宿主以三方 SHA-256 检测把隔离工作区变更合入 Goal 工作区；合并成功后仍由 Goal 侧 `run_step_verifier` 在原生沙箱与现行权限规则下执行已确认的 verifier。只有子 Run 完成、合并成功且 verifier 退出码 `0`／`passed` 时步骤才 `Completed`；子 Agent 自述完成不关闭步骤或 Goal。verifier 失败进入既有 `max_replans` 重规划；合并冲突或子任务已知失败记为已知失败并允许有界重规划。
 - **保守停止**：子任务 `waiting_unknown`、运行被取消、超时或结果无法确认时，步骤记为 `Failed`，Goal 进入既有 `Waiting(unknown_side_effect)`，`auto_chain` 停止推进且绝不自动重放；`goal resolve STEP --retry` 清除旧 `subagent_id` 并显式重新排队（重试会 spawn 新子 Agent），`goal replan` 仍受 `max_replans` 限制。重试遵守与 `soyo subagent resolve --retry` 相同的副本洁净门：旧子 Agent 的隔离副本偏离 fork 基线时拒绝重试，操作者先经 `soyo subagent diff|merge|reset` 显式处置旧副本（收养或放弃未确认写入），再重新 `goal resolve --retry`。旧子 Agent 任务仍可经 `soyo subagent status|resolve|cancel` 独立检查。
 - **自动推进链**：结合 D-111，委派步骤 verifier 通过后与直接步骤完全一致地调度下一步；unknown／取消／超时／预算／未确认的保守停止保持不变。
@@ -166,7 +166,7 @@ soyo goal worker
 - 模式来自用户选择。自动阶段的首版建议使用用户选定的固定执行模式，模式调整由 Agent 提议并等待用户确认，在调用边界生效。
 - 自动继续需要独立、有限的 `start --auto` 启动授权，记录模式、权限、profile／权限规则／沙箱／运行上限构成的配置指纹和预算。worker 或手工恢复时重新判定当前权限；配置变化会令自动 Goal 进入 `blocked / authorization`，需人工恢复并重新显式授权。
 - 自动启动前核验所选后端的文件、网络、资源和清理能力，硬要求缺失时给出可处理原因。best_effort 的资源与清理能力按显式 profile 展示，具体矩阵见[原生后端设计](sandbox.md)。
-- 每个 Run 保有模型、工具、活跃时间和清理上限。Goal 总预算累计 Run 数、模型请求（含 review／plan／compaction）、工具、活跃时间、输入／输出 token、规划／核验尝试及重规划；达到任一硬上限后，在下一个 Step dispatch 前停止新调度。
+- 每个 Run 保有模型、工具、活跃时间和清理上限。Goal 总预算累计 Run 数、模型请求（含 review／plan／compaction）、工具、活跃时间、输入／输出 token、规划／核验尝试及重规划；达到任一硬上限后，在下一个 Step dispatch 前停止新调度。委派步骤（D-112）采用同一口径：spawn 时按剩余预算实时封顶子级限额，子级返回后再按实际请求（含 review／compaction）、工具与活跃时间记账。
 - 成功规划、执行或人工核验缺少完整 input／output token usage 时，记录 `token_usage_unknown` 并保守停止后续 Step 调度，不按零用量处理。已知失败 Run 保留已观察用量，是否重试仍由 unknown 边界和 `max_replans` 单独约束。
 - `continue --approval-file` 的预授权只适用于该次 Run；`start --auto --approval-file` 只装入自动序列的第一个 Run，不会在后续 Step 重新加载或恢复已消费授权。
 - 重试和重规划具有次数上限、失败分类及停止原因。结果不明的副作用进入等待处理，重试前先检查已有意图、结果和幂等记录。
@@ -175,7 +175,7 @@ soyo goal worker
 
 Goal、Step、Run 关联和调度意图位于独立版本化数据库，按事务和配置化 redaction 保存。目标状态改变与步骤启动 intent 在事务内提交，之后才调用运行服务；写入失败停止后续调度。状态更新使用 revision CAS，验收证据与 completion 在同一事务内发布。
 
-每个 Goal 同时运行一个受管理 Run，持有 Goal lease 和现有 Session 写锁。worker 心跳续租；续期失败会立即请求取消当前 Run，避免失去排他所有权后继续执行。只恢复租约已过期的 dispatch。intent／running 未得到终态的 dispatch 标为 unknown，并等待 `goal resolve --retry`，不会自动重放。`goal continue` 与 TUI 前台执行使用同一租约和 Session 锁边界。
+每个 Goal 同时运行一个受管理 Run，持有 Goal lease 和现有 Session 写锁。租约带 fencing 代次：被其他 worker 接管的租约在续期、dispatch、委派记录与 finish 路径上全部失效，暂停后恢复的旧 worker 无法与新 owner 并发驱动同一条链。worker 心跳续租；续期失败会立即请求取消当前 Run，避免失去排他所有权后继续执行。只恢复租约已过期的 dispatch。intent／running 未得到终态的 dispatch 标为 unknown，并等待 `goal resolve --retry`，不会自动重放。`goal continue` 与 TUI 前台执行使用同一租约和 Session 锁边界。
 
 G2 引入持久队列后，再根据明确的自动授权恢复调度。0.1.0 运行内后台任务的结果作为原有 Run 数据记录，其现有结束清理语义在适用运行中继续执行。
 

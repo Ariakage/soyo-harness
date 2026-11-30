@@ -59,12 +59,13 @@
    - 继承父策略全部显式 `deny`/`ask`/`allow` 规则；对指向父工作区绝对路径或其前缀的 `path_glob`，额外复制映射一份针对隔离工作区真实路径的规则，确保父级对敏感路径（如 `secrets/**`）的 `deny`/`ask` 规则不会因进入独立 worktree 而失效。
    - 多层委派时每一层都调用同一 `derive_for_subagent` 从**直接父级**策略派生：子代只能在父代已有的路径根、`allowed_paths`、`exec` 许可与预算之内进一步收紧，任何一层都无法把被收紧的边界重新放宽回祖父级。
    - 当隔离模式为 `isolated` 或指定了 `allowed_paths` 时，子策略启用 `enforce_roots_in_bypass = true`：即使在 `PermissionMode::Bypass` 下，子 Agent 的文件读写与可执行工作目录也严格受限于子工作区根目录或指定的相对 `allowed_paths` 子树（`path_denied` / `permission_denied`）。
+   - 工作区外的 `permissions.additional_roots` 不继承给子 Agent：子级只覆盖自身工作区与显式 `allowed_paths`，该配置只扩大父级（及宿主）的访问面。子级因此不会因为外部根而构建失败，也不会获得超出「仅限子工作区」的读写面。
    - 子 Agent 不继承父级的一次性缓存或 `Preauthorizations`（永远从空授权集启动）。在 `Manual Approval` 或 `ask` 规则下，审批提示经 `[subagent:<id>:<label>]` 前缀清晰标识来源子任务。CLI 审批渲染（[crates/soyo-cli/src/approval.rs](../crates/soyo-cli/src/approval.rs)）隐去原始 `task`/`message` 文本，仅展示长度与元信息；`subagent_merge` 的操作指纹绑定候选目标文件集合、SHA-256 评审摘要与 `discard_after` 参数。
 3. **命令执行与原生沙箱收缩**：
    - `allow_exec` 默认 `false`：通过 `dispatcher.restrict_exec_disabled()` 与 `Policy::with_exec_denied()` 双重封锁，子 Agent 既看不到 `exec` 工具，在 `Bypass` 模式下执行也会被明确拒绝（`unknown_tool` / `permission_denied`）。
    - 显式 `allow_exec = true` 时，子运行时的 `ExecConfig.execution` 继承父 `SandboxPolicy`（macOS Seatbelt / Linux Bubblewrap+Seccomp / 显式 Host 测试后端），并由 `derive_sandbox_for_subagent` 将 `write_roots` 收缩为隔离工作区（及其 `allowed_paths` 子集），把其他工作区的私有目录或其余隔离工作区加入受保护范围。
 4. **凭据隔离与 `js_repl` 禁止桥接**：
-   - 子 Agent 共享父级 `SecretRegistry` 与静态 `known_secrets`；返回的 `summary`、错误消息、`step_traces` 与 diff 文本统一经过已知凭据脱敏。
+   - 子 Agent 共享父级 `SecretRegistry` 与静态 `known_secrets`；返回的 `summary`、错误消息、`step_traces` 与 diff 文本统一经过已知凭据脱敏，脱敏失败即报错而非放行原文。`exec` 子进程只继承基础变量（`PATH`、`HOME`、`TMPDIR`、`LANG`、`LC_*`）与显式 `commands.inherit_env` 中非敏感的名字；`secret_env_names` 中的凭据变量一律不进入子进程环境，需要时只能经显式授予的引用注入。
    - [crates/soyo-core/src/js_repl/mod.rs](../crates/soyo-core/src/js_repl/mod.rs) 显式将 `subagent_*` 排除在 `soyo.callTool` 桥接白名单之外，JS 脚本无法绕过编排或审批边界触发子 Agent。
 
 ## 工作区隔离与三方冲突检测合并
@@ -74,9 +75,10 @@
 1. **Git Worktree 优先，有界 Directory Copy 回退**：
    - 当父工作区是合法 Git 仓库且存在可检出 `HEAD` 时，通过 `git worktree add --detach` 创建临时 worktree，并把父工作区当前已修改或未跟踪但未被 `.gitignore` 忽略的文件与删除/重命名叠加到子 worktree 中，确保未提交改动对子任务可见并纳入基线 SHA-256 清单；创建或叠加半途失败自动回滚清理已注册 worktree 与临时目录。
    - 非 Git 工作区或无初始提交的仓库回退到有界目录拷贝（排除 `.git`、私有保护路径、符号链接穿越，受 `max_workspace_files` 与 `max_workspace_bytes` 限制）。
+   - 两种分叉采用同一忽略语义：被 `.gitignore` 忽略的文件（含未被 Git 跟踪的本地密钥与构建产物）不进入任一子工作区，也不进入基线；因此「未提交改动对子任务可见」仅指未被忽略的改动。
 2. **三方 SHA-256 冲突检测与原子合入**：
    - 依据 Fork 基线摘要（`base`）、当前父工作区实际摘要（`parent`）与子工作区当前摘要（`subagent`）进行三方比对：若父工作区在 Fork 之后自行修改或删除了待合并路径且与目标状态冲突，立即 fail-closed 返回 `subagent_conflict`，附带结构化冲突清单（`path`、`reason`、`base_sha256`、`parent_sha256`、`subagent_sha256`），不部分写入已冲突的集合作业。
-   - 未冲突变更经临时文件 + `fsync` 原子写入父工作区，逐文件记录 `SubagentMergeReceipt`（`operation`、`pre_parent_sha256`、`post_parent_sha256`），并在 parent `RunMetrics` 的 artifacts 列表中留下可审计追踪记录。
+   - 未冲突变更经临时文件 + `fsync` 原子写入父工作区，逐文件记录 `SubagentMergeReceipt`（`operation`、`pre_parent_sha256`、`post_parent_sha256`），并在 parent `RunMetrics` 的 artifacts 列表中留下可审计追踪记录。合入计划与每个已落盘文件同时写入子工作区 scratch 目录下的 merge journal（逐行 `fsync`）：进程崩溃后 journal 保留「哪些路径已写入」的记录，下一次 merge 以冲突形式列出这些路径且零写入；每个文件 rename 前重新核对父级 digest，规划后父文件被第三方修改时停止后续写入。
    - 支持 `paths` 选择性合并跳过冲突文件；合并后默认 `discard_after = true` 或通过 `subagent_cancel(discard = true)`／父 Run `shutdown()` 自动卸载临时 worktree 与清理临时目录，不残留孤儿目录或 `.git/worktrees/*` 条目。
 
 ## 持久子 Agent（D-110）
@@ -85,7 +87,7 @@
 
 - **开关与存储**：要求 `[subagents] enabled = true` 与 `[tasks] enabled = true`；任一关闭时 spawn 以 `task_queue_disabled` fail-closed。作业以 `run_kind = "subagent"` 的 `TaskRecord` 写入同一 `<data_dir>/tasks/tasks.sqlite3`，记录父会话 id、标签、task 文本、`mode`／`workspace_isolation`／`allow_exec`／`allowed_paths`／`timeout`、委派深度、隔离工作区根与 fork 基线清单路径。工作区仍是私有临时目录（0700），基线清单写入 `<data_dir>/subagents/<task-id>/baseline.json`（0600），避免把工作区放进宿主受保护的数据目录。
 - **立即返回**：spawn 立即返回 `state = running` 与持久 id（即 task id），父 Run 不等待；持久作业不计入父 Run 的 `max_concurrent`／`max_total`，也不进入内存 child 表，因此父 Run 结束、helper 断线或切换到 PLAN 之外的正常退出都不会取消它。
-- **后台 worker**：`soyo subagent continue <id>` 使用与 `run_task_once` 同型的 lease 心跳与 intent→running→完成/失败/unknown 流程；完成时把子 Agent 的 summary、changed-file manifest 与三方冲突清单写回 task 行。worker 不从原始配置重新编译权限策略：spawn 时把**直接父级**有效策略的规则、收窄后的路径根、Bypass 根 containment 标记与工作区内受保护路径以 `policy_snapshot` 形式落库，worker 逐跳恢复后再做单次 `derive_for_subagent`——嵌套持久委派因此与进程内链保持同一条逐层收紧语义，任何一层都无法把被收紧的边界重新放宽回祖父级。快照内规则 glob 以规范化形式记录并在恢复时逐条核对身份，解析漂移（目录被移动、符号链接变更）一律 fail-closed，缺失快照的旧格式作业同样拒绝执行而不是放宽重建。
+- **后台 worker**：`soyo subagent continue <id>` 使用与 `run_task_once` 同型的 lease 心跳与 intent→running→完成/失败/unknown 流程；完成时把子 Agent 的 summary、changed-file manifest 与三方冲突清单写回 task 行。worker 不从原始配置重新编译权限策略：spawn 时把**直接父级**有效策略的规则、收窄后的路径根、Bypass 根 containment 标记与工作区内受保护路径以 `policy_snapshot` 形式落库，worker 逐跳恢复后再做单次 `derive_for_subagent`——嵌套持久委派因此与进程内链保持同一条逐层收紧语义，任何一层都无法把被收紧的边界重新放宽回祖父级。快照内规则 glob 以规范化形式记录并在恢复时逐条核对身份，解析漂移（目录被移动、符号链接变更）一律 fail-closed，缺失快照的旧格式作业同样拒绝执行而不是放宽重建。Run 开始前的确定性装配失败（scratch 被清理、profile 缺失、基线损坏）直接落库为 `Failed` 并记录原因，不把任务留在 `Running` 等待人工 `recover`；由 Goal 步骤派生的作业（`delegated_by_goal`）worker 不构建子级 supervisor，模型看不到任何 `subagent_*` 工具。
 - **未知结果绝不重放**：worker 在记录结果前崩溃或失联时，dispatch 标 `unknown`、任务转 `waiting_unknown`；只有显式 `soyo subagent resolve <id> --retry` 才重新排队，省略 `--retry` 则挂起等待外部输入。`soyo subagent continue` 只接受 `queued` 作业。重试还有第二道门：重跑使用只含原始任务文本的全新会话，不知道副本已被前代修改，因此 `--retry` 在副本仍带**未确认写入**时拒绝执行。判定的语义是逐文件的——副本内容与 fork 基线一致（未动过）或与父工作区当前内容一致（本就是宿主确认状态，或已被操作者经 merge 有意识收养）即为干净；其余一切（新增、修改、以及父工作区仍持有而副本中缺失的删除）都是未确认分歧。操作者的显式处置路径：`soyo subagent diff` 检查，然后 `soyo subagent merge`（按审阅结果收养，`waiting_unknown`／`blocked` 作业同样可 merge——这是唯一的有意识收养入口）或 `soyo subagent reset`（把副本整体重置为父工作区当前确认状态并原子重写基线清单，等同于对当前父工作区重新 fork 一次，前代写入全部放弃）。`reset` 在 `waiting_unknown`／`blocked` 以及中断结果已落库的 paused 状态可用；merge 后副本中与已收养内容一致的部分自然通过洁净门，剩余未确认部分仍须 reset 或继续 merge。
 - **暂停与恢复**：`soyo subagent pause <id>` 暂停 queued/running 作业，worker 轮询看到 Paused 即在下一个边界前停止。暂停把中断尝试的结果留在未知状态：此后该作业**不能**用 `soyo subagent resume` 重排——恢复只对从未启动或干净中断的排队作业开放，带未知血统的任务只能经 `soyo subagent resolve <id> --retry` 显式重排（与 `waiting_unknown` 同一道门，同样受副本洁净检查约束）、或 `cancel`（或检查后用 `--discard` 终结）。这保证「中断→重排」永远无法绕过 `resolve --retry` 门；`waiting_unknown → blocked → paused` 链同样被封死。`soyo task` 的 `pause`/`resume`/`cancel` 不再接受 subagent 行，持久作业一律经 `soyo subagent` 管理。
 - **状态、差异与合回**：`subagent_status`／`subagent_diff` 对持久 id 从存储读取；父会话可在后续 Run 中直接调用 `subagent_merge`，也可用 CLI。merge 始终以**当前**父工作区执行三方 SHA-256 检测：若父工作区在 fork 后修改或删除了目标文件，整次 merge 零写入失败并返回结构化冲突清单；父工作区身份变化或基线失效同样 fail-closed，绝不强制合并。持久 merge/diff/worker 收尾扫描的宿主保护集与会话内路径同源重建（宿主沙箱保护路径、项目控制目录、记忆/检查点/输出存储根），并合并 spawn 时快照记录的工作区内受保护路径——即使 `.soyo/local`、`.saya/local` 在宿主上被移动或删除，它们在副本中的对应路径也绝不成为 merge 目标；`<ws>/.soyo/local` 与 `<ws>/.saya/local` 的 merge 目标检查与文件存在性无关，在 merge 机器层与权限求值层双重落实，任何模式下都 fail-closed。
@@ -100,6 +102,7 @@
 - **创建与父边界**：Goal worker 以 Goal 会话／工作区／profile／模式为父，调用与 `subagent_spawn persistent: true` 相同的 `spawn_persistent_job` 创建 queued 任务；子策略由 Goal 当前 `Policy::derive_for_subagent` 派生，使用隔离工作区，宿主数据／状态／凭据目录不会进入子工作区拷贝。委派步骤必须带宿主 verifier，且 `PLAN` 模式、`[subagents]`／`[tasks]` 关闭时在 dispatch 前明确失败。
 - **执行与合并**：Goal worker 在自己的 lease 心跳下用 `run_subagent_once` 驱动子任务；子 Agent 到达 `Completed` 后由宿主按当前 Goal 工作区做三方冲突检测并合入变更，再由 Goal 侧 `run_step_verifier` 执行已确认的 verifier。合并冲突、子任务已知失败与 verifier 失败走 `max_replans` 有界重规划；`waiting_unknown`／取消／超时进入 Goal 既有保守等待，绝不自动重放。
 - **归档与可见性**：步骤 Run 保留，`GoalStep.subagent_id` 与 `goals.sqlite3` schema v3 的 `dispatches.subagent_id` 记录关联；`goal status`／`goal report` 展示子任务 id 与委派状态。详细的确认、预算与停止规则见 [Goal 设计](goal.md)。
+- **不再向下委派**：由 Goal 步骤派生的持久子 Agent 运行在 Goal worker 的 lease 之下、背后没有存活的 Goal 运行时，因此其 worker 不构建 `SubagentSupervisor`，模型也看不到任何 `subagent_*` 工具——它的后代将超出 Goal 的取消、预算与合并范围。
 
 ## 共享预算、Metrics 与 Goal 集成
 
@@ -107,11 +110,11 @@
 - **子代生成计数沿链汇总（D-109）**：`max_concurrent` 与 `max_total` 由整条委派链共享的计数器统计（`SubagentSupervisor` 的内部 `SubtreeCounters`），子级 supervisor 与祖父级使用同一份计数，因此深层扇出不能突破顶层 Run 的并发与总数上限。
 - **单源 Metrics 汇总**：`SubagentStore` 在每次子工具完成与模型请求后直接向子 `MeasuredModel` 与记录表累积明细；子任务返回时仅通过 `Metrics::merge_child` 增量回滚进父 `Metrics` 一次（支持多轮 `subagent_message` 续跑而不重复计算）。
 - **取消链路**：通过 `SubagentCancel` 串联父 `Cancellation` 与局部取消信号，父 Run 取消、Ctrl-C、超时或 helper 断线会立即终止运行中的子 Agent 并清理临时工作区；多层委派下串联关系逐级成立，顶层取消会传播到整棵子树。
-- **Goal 指纹集成**：[goal_profile_fingerprint](../crates/soyo-app/src/goal.rs) 纳入 `&config.subagents`；`goal start --auto` 在执行期发现 `[subagents]` 开关或限额漂移时明确拒绝继续。直接步骤仍可由模型调用 `subagent_spawn`／`subagent_merge`，产物合入父工作区后由宿主 `StepVerifier` 独立核验；`delegate` 步骤则走 D-112 的宿主编排路径，其子任务的请求数、工具调用与活跃时间计入 Goal 预算。
+- **Goal 指纹集成**：[goal_profile_fingerprint](../crates/soyo-app/src/goal.rs) 纳入 `&config.subagents`；`goal start --auto` 在执行期发现 `[subagents]` 开关或限额漂移时明确拒绝继续。直接步骤仍可由模型调用 `subagent_spawn`／`subagent_merge`，产物合入父工作区后由宿主 `StepVerifier` 独立核验；`delegate` 步骤则走 D-112 的宿主编排路径：spawn 时按 Goal 剩余预算实时封顶子级 `RuntimeLimits`（模型请求、工具调用与活跃时间），子任务的请求数（含 review／compaction）、工具调用与活跃时间计入 Goal 预算；单个持久子 Agent 的请求与工具上限跨重试累计，重试不重置额度。
 
 ## CLI、TUI 与桌面端呈现
 
-- **CLI**：工具事件流正常发出 `tool.requested`/`tool.finished`，审批交互隐藏原始 `task`/`message` 正文。持久作业由 `soyo subagent list|status|diff|merge|cancel|pause|resume|reset|resolve|continue|recover` 单独管理；它复用 `[tasks]` 存储，但 `soyo task` 只处理普通 task（其 `pause`/`resume`/`cancel` 对 subagent 行明确拒绝），`soyo subagent` 只处理 `run_kind = "subagent"`。
+- **CLI**：工具事件流正常发出 `tool.requested`/`tool.finished`，审批交互隐藏原始 `task`/`message` 正文。持久作业由 `soyo subagent list|status|diff|merge|cancel|pause|resume|reset|resolve|continue|recover` 单独管理；它复用 `[tasks]` 存储，但 `soyo task` 的 `list`／`continue` 只处理普通 task，`pause`／`resume`／`cancel` 对 subagent 行明确拒绝；`status`／`resolve` 与对应的 `soyo subagent` 命令语义等价，`soyo subagent` 只处理 `run_kind = "subagent"`。
 - **TUI**（[tool_summary.rs](../crates/soyo-tui/src/tool_summary.rs)、[tool_render.rs](../crates/soyo-tui/src/tool_render.rs)）：单行摘要呈现动作、标签、状态、`wait` 完成状态（`completed` / `timed out`）与变更文件数；详情折叠展示 `Mode`、`Isolation`、摘要、嵌套 `step_traces`、变更文件状态（冲突标红）与合并结果。
 - **Desktop GUI**：
   - `soyo-ipc::tool_format` 为 `subagent_*` 生成摘要与结构化列表详情（步痕、变更文件、`Merged` / `Conflicts`）。
