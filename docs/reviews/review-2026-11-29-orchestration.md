@@ -308,3 +308,36 @@
 - MCP server 端（`soyo mcp serve`）是否暴露 tasks 不在本轮范围。
 - 持久子 Agent 与 Goal 的端到端行为依赖 `crates/soyo-cli/tests/goal.rs`、`subagents_persistent.rs` 既有覆盖；G-05 至 G-09、G-12、G-13 的失败场景以代码逻辑推断，建议修复时先补回归测试。
 - 持久 merge 的 in-workspace protected 缺口（G-05 第 2 层）在默认布局下需要子 Agent 主动构造 `.soyo/local` 路径；config/data/state 默认在 `~/.soyo`（工作区外）不受影响，非默认布局（data dir 在工作区内）风险面更大，审查未逐一展开布局矩阵。
+
+## 修复状态（2026-11-30 收尾）
+
+> 修复批次收尾时追加；全部修复提交均已在 `main`，CI 矩阵于 `342ca17` 首次六项全绿。G-23 修复前已不复现；G-24 经复核为非缺陷。
+
+| 发现 | 状态 | 证据 |
+| --- | --- | --- |
+| G-01 | 已修复 | `06004e9` profile `api_key_ref` 经 profile grant 门解析；`0f101a0` 覆盖 import 路径 |
+| G-02 | 已修复 | `57b2c73` 配置文件 grants 在运行路径求值 |
+| G-03 | 已修复 | `077722d` grant 校验 server_id；拒绝已失效的 subagent run kind |
+| G-04 | 已修复 | `38a3f6f` OAuth 刷新走 material 后端，不再回写明文旧令牌 |
+| G-05 | 已修复 | `6a1acf7` 持久 merge/diff 携带宿主保护集（`.soyo/local` 等存在性无关守护） |
+| G-06 | 已修复 | `013cd7a` 持久 worker 从生成时策略快照恢复，逐级收窄与 deny 重映射不丢 |
+| G-07 | 已修复 | `df96479` unknown 血统不可经 pause→resume 重排；`resolve --retry` 是唯一出口 |
+| G-08 | 已修复 | `8f2c093` 重试门改为「无未确认写入」格（基线或父副本一致才放行）；`efecc6e` 收尾装配 |
+| G-09 | 已修复 | `0c22afe` 委派预算实时计入并跨 attempt 累计 |
+| G-10 | 已修复 | `99f63f5` 工作区外根不再继承给子 Agent（收敛到工作区＋allowed_paths） |
+| G-11 | 已修复 | `4553a3f` worker 租约 owner 带唯一标识，不再按毫秒时间戳顶替 |
+| G-12 | 已修复 | `c6d3073` 无副作用的 worker 失败记为 failed，不再卡 Running |
+| G-13 | 已修复 | `d942aa2` 完成的 attempt 合并回存储 job，不再整体覆盖并发变更 |
+| G-14 | 已修复 | `6fd0621` revoked 记录拒绝 material 重写，消除矛盾态 |
+| G-15 | 已修复 | `c29fa22` `ExternalUnknown` 进入内建白名单，任务写路径可达（含真实 dispatcher 端到端测试） |
+| G-16 | 已修复 | `95e1592` `tools/call` 任务句柄要求 server 能力与 opt-in 双门 |
+| G-17 | 已修复 | `b2166a2` 任务终态载荷按输出投影有界截断 |
+| G-18 | 已修复 | `952ed6d` Goal 租约带 takeover generation fencing |
+| G-19 | 已修复 | `8941f16` merge 逐文件写前重检父副本并记日志 |
+| G-20 | 已修复 | `0b413ec` 应答键对照 outstanding 集合，input request 载荷进入投影 |
+| G-21 | 已修复 | `0ec9245` 两类 fork 统一忽略文件处理 |
+| G-22 | 已修复 | 随 sweep 批次落地（verifier 活跃时间与单代预算修正、任务句柄补 server 标识） |
+| G-23 | 不再复现 | 修复前对照当前代码验证已不复现（P1 批次已消除前提） |
+| G-24 | 非缺陷 | 复核确认 exec 环境已排除秘密名且脱敏失败关闭，无需改动 |
+| G-25 | 已修复 | `9ee77c8` Goal 委派子 Agent 不可再生成后代（硬禁） |
+| G-26 | 已修复 | `bc8594d` 文档与实现对齐 |
