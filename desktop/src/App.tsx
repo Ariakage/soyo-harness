@@ -180,6 +180,25 @@ export function App() {
   const permissionMode = useAppStore((s) => s.permissionMode);
   const messages = useAppStore((s) => s.messages);
   const thinkingEntries = useAppStore((s) => s.thinkingEntries);
+  // Thinking snapshots belong to the model request that produced them.
+  // Render each request's card directly above its assistant reply so the
+  // reasoning stays attached to the answer instead of trailing the
+  // transcript once the reply lands.
+  const { thinkingByRequest, inlineThinkingRequests } = useMemo(() => {
+    const byRequest = new Map<string, typeof thinkingEntries>();
+    for (const entry of thinkingEntries) {
+      const list = byRequest.get(entry.request_id) ?? [];
+      list.push(entry);
+      byRequest.set(entry.request_id, list);
+    }
+    const inlined = new Set<string>();
+    for (const message of messages) {
+      if (!message.id.startsWith("model:")) continue;
+      const requestId = message.id.slice(message.id.lastIndexOf(":") + 1);
+      if (byRequest.has(requestId)) inlined.add(requestId);
+    }
+    return { thinkingByRequest: byRequest, inlineThinkingRequests: inlined };
+  }, [messages, thinkingEntries]);
   const contextEntries = useAppStore((s) => s.contextEntries);
   const contextSkillsCount = useAppStore((s) => s.contextSkillsCount);
   const contextEstimated = useAppStore((s) => s.contextEstimated);
@@ -1689,7 +1708,7 @@ export function App() {
                       }
 
                       /* Assistant replies render unbubbled directly on --surface-main with hover actions (§8.12) */
-                      return (
+                      const assistantReply = (
                         <article key={msg.id} className="soyo-msg-enter group py-0.5">
                           <MarkdownRenderer
                             content={msg.text}
@@ -1713,10 +1732,31 @@ export function App() {
                           )}
                         </article>
                       );
+                      const requestId = msg.id.startsWith("model:")
+                        ? msg.id.slice(msg.id.lastIndexOf(":") + 1)
+                        : null;
+                      const inlineThinking = requestId
+                        ? thinkingByRequest.get(requestId)
+                        : undefined;
+                      if (!inlineThinking) return assistantReply;
+                      return [
+                        <ThinkingCardView
+                          key={`thinking:${requestId}`}
+                          entries={inlineThinking}
+                        />,
+                        assistantReply,
+                      ];
                     })}
 
-                    {thinkingEntries.length > 0 && (
-                      <ThinkingCardView entries={thinkingEntries} />
+                    {thinkingEntries.some(
+                      (entry) => !inlineThinkingRequests.has(entry.request_id)
+                    ) && (
+                      <ThinkingCardView
+                        entries={thinkingEntries.filter(
+                          (entry) =>
+                            !inlineThinkingRequests.has(entry.request_id)
+                        )}
+                      />
                     )}
 
                     {pendingApproval && (
