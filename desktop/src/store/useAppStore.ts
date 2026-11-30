@@ -28,6 +28,7 @@ import {
   DEFAULT_LOCALE,
   type LocaleId,
 } from "../lib/i18n";
+import { sameError } from "../lib/errorPresentation";
 import { sanitizeDisplayText } from "../lib/sanitize";
 import { isBrowserPreview } from "../preview/browserPreview";
 
@@ -103,7 +104,13 @@ export interface AppState {
   reduceMotion: boolean;
   inspectorOpenPref: boolean | null;
   helperReconnecting: boolean;
+  /** Command/IPC failures surfaced in the top banner. */
   error: DesktopError | null;
+  /**
+   * Terminal run failure shown inline in the conversation. Kept apart from
+   * `error` so a bootstrap refresh cannot erase it before the user reads it.
+   */
+  runError: DesktopError | null;
   /** Recently used workspace directories (most recent first), persisted
    * user-level by the helper. */
   recentWorkspaces: string[];
@@ -159,6 +166,7 @@ export interface AppState {
   setInspectorOpenPref: (inspectorOpen: boolean) => Promise<void>;
   applySystemThemeChange: () => void;
   clearError: () => void;
+  clearRunError: () => void;
   setRestoredDraft: (text: string) => void;
   clearRestoredDraft: () => void;
   handleStreamEnvelope: (envelope: DesktopStreamEnvelope_Deserialize) => void;
@@ -361,6 +369,7 @@ function applySchemaEvent(
         workMode: payload.data.work_mode,
         permissionMode: payload.data.permissions,
         summaryLine: null,
+        runError: null,
       };
     case "mode.change_requested":
       return {
@@ -648,6 +657,7 @@ export const useAppStore = create<AppState>((set, get) => {
     inspectorOpenPref: null,
     helperReconnecting: false,
     error: null,
+    runError: null,
     recentWorkspaces: [],
     restoredDraft: null,
 
@@ -957,6 +967,7 @@ export const useAppStore = create<AppState>((set, get) => {
         configChangeSessionId: null,
         recoveryBanner: null,
         error: null,
+        runError: null,
         restoredDraft: null,
       });
     },
@@ -1310,6 +1321,7 @@ export const useAppStore = create<AppState>((set, get) => {
               ? `Recovered ${recoveryParts.join(", ")}.`
               : null,
           error: null,
+          runError: null,
         });
         await get().refreshSessions(1);
         return "ok";
@@ -1479,6 +1491,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     clearError: () => set({ error: null }),
 
+    clearRunError: () => set({ runError: null }),
+
     setRestoredDraft: (text) =>
       set({ restoredDraft: { text, nonce: Date.now() } }),
 
@@ -1537,6 +1551,15 @@ export const useAppStore = create<AppState>((set, get) => {
                 mediaRefs: [],
               },
             ]);
+            // A cancelled run is not a failure; keep the previous notice but
+            // never let cancellation turn into an error card.
+            const runFailed =
+              envelope.data.status !== "cancelled" && envelope.data.error
+                ? {
+                    code: envelope.data.error.code,
+                    message: sanitizeDisplayText(envelope.data.error.message),
+                  }
+                : null;
             return {
               messages: withSummary,
               todos: envelope.data.todos,
@@ -1547,7 +1570,9 @@ export const useAppStore = create<AppState>((set, get) => {
               compactionPending: envelope.data.compaction_pending === true,
               pendingApproval: null,
               pendingInput: null,
-              error: envelope.data.error ?? state.error,
+              runError: runFailed ?? state.runError,
+              // The same failure is rendered once, as the run notice.
+              error: sameError(state.error, runFailed) ? null : state.error,
             };
           }
           default:

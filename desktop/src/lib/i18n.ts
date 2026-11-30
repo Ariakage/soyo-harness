@@ -696,6 +696,27 @@ export interface UiMessages {
     selectEffortHeader: string;
     thinkingDuration: (text: string) => string;
   };
+  errors: {
+    retry: string;
+    openSettings: string;
+    reconnect: string;
+    viewDetails: string;
+    hideDetails: string;
+    errorCode: string;
+    rateLimitTitle: string;
+    rateLimitDescription: string;
+    authTitle: string;
+    authDescription: string;
+    networkTitle: string;
+    networkDescription: string;
+    helperTitle: string;
+    helperDescription: string;
+    providerTitle: string;
+    providerDescription: string;
+    requestTitle: string;
+    requestDescription: string;
+    unknownTitle: string;
+  };
   a11y: {
     toggleSidebar: string;
     collapseSidebar: string;
@@ -1521,6 +1542,33 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       selectEffortHeader: "Reasoning effort",
       thinkingDuration: (text) => text,
     },
+    errors: {
+      retry: "Try again",
+      openSettings: "Open settings",
+      reconnect: "Reconnect",
+      viewDetails: "View details",
+      hideDetails: "Hide details",
+      errorCode: "Error code",
+      rateLimitTitle: "Usage limit reached",
+      rateLimitDescription:
+        "You've reached your usage limit. Try again after your limit resets.",
+      authTitle: "Authentication failed",
+      authDescription:
+        "The provider rejected these credentials. Check your API key or sign in again in Settings.",
+      networkTitle: "Connection problem",
+      networkDescription:
+        "Soyo couldn't reach the model provider. Check your network connection, then try again.",
+      helperTitle: "Helper connection lost",
+      helperDescription:
+        "Soyo's background helper stopped responding. Reconnect to keep working.",
+      providerTitle: "Model request failed",
+      providerDescription:
+        "The provider returned an error while handling this request. Try again in a moment.",
+      requestTitle: "Request could not be completed",
+      requestDescription:
+        "This request can't be retried as-is. Review the details and adjust the prompt or model settings.",
+      unknownTitle: "Something went wrong",
+    },
     a11y: {
       toggleSidebar: "Toggle sidebar",
       collapseSidebar: "Collapse sidebar",
@@ -2330,6 +2378,31 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       selectEffortHeader: "思考强度",
       thinkingDuration: (text) => text,
     },
+    errors: {
+      retry: "重试",
+      openSettings: "打开设置",
+      reconnect: "重新连接",
+      viewDetails: "查看详情",
+      hideDetails: "收起详情",
+      errorCode: "错误代码",
+      rateLimitTitle: "已达到使用上限",
+      rateLimitDescription: "已达到当前使用上限，请在额度重置后重试。",
+      authTitle: "身份验证失败",
+      authDescription:
+        "模型提供方拒绝了当前凭据。请在设置中检查 API 密钥或重新登录。",
+      networkTitle: "网络连接异常",
+      networkDescription:
+        "Soyo 无法连接到模型提供方。请检查网络连接后重试。",
+      helperTitle: "Helper 连接已断开",
+      helperDescription: "Soyo 后台 Helper 无响应，请重新连接后继续。",
+      providerTitle: "模型请求失败",
+      providerDescription:
+        "模型提供方在处理该请求时返回了错误，请稍后重试。",
+      requestTitle: "请求无法完成",
+      requestDescription:
+        "该请求无法按原样重试。请查看详情并调整提示词或模型设置。",
+      unknownTitle: "出现未知错误",
+    },
     a11y: {
       toggleSidebar: "切换侧栏",
       collapseSidebar: "收起侧栏",
@@ -3138,6 +3211,31 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       selectModelHeader: "模型設定檔",
       selectEffortHeader: "思考強度",
       thinkingDuration: (text) => text,
+    },
+    errors: {
+      retry: "重試",
+      openSettings: "開啟設定",
+      reconnect: "重新連線",
+      viewDetails: "查看詳情",
+      hideDetails: "收起詳情",
+      errorCode: "錯誤代碼",
+      rateLimitTitle: "已達到使用上限",
+      rateLimitDescription: "已達到目前的使用上限，請在額度重置後重試。",
+      authTitle: "身分驗證失敗",
+      authDescription:
+        "模型提供者拒絕了目前憑證。請在設定中檢查 API 金鑰或重新登入。",
+      networkTitle: "網路連線異常",
+      networkDescription:
+        "Soyo 無法連線到模型提供者。請檢查網路連線後重試。",
+      helperTitle: "Helper 連線已中斷",
+      helperDescription: "Soyo 背景 Helper 沒有回應，請重新連線後繼續。",
+      providerTitle: "模型請求失敗",
+      providerDescription:
+        "模型提供者在處理此請求時發生錯誤，請稍後重試。",
+      requestTitle: "請求無法完成",
+      requestDescription:
+        "此請求無法依原樣重試。請查看詳情並調整提示詞或模型設定。",
+      unknownTitle: "發生未知錯誤",
     },
     a11y: {
       toggleSidebar: "切換側欄",

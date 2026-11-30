@@ -30,7 +30,8 @@ export type PreviewScene =
   | "effort"
   | "browser"
   | "subagent"
-  | "settings";
+  | "settings"
+  | "error";
 
 let installed = false;
 let currentScene: PreviewScene = "conversation";
@@ -305,7 +306,8 @@ export function getPreviewScene(): PreviewScene {
       param === "effort" ||
       param === "browser" ||
       param === "subagent" ||
-      param === "settings"
+      param === "settings" ||
+      param === "error"
     ) {
       currentScene = param;
     }

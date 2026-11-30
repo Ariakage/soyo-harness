@@ -111,6 +111,12 @@
 - **`Usage`**：由客户端传入本地 `-new Date().getTimezoneOffset()` 作为 `utc_offset_minutes`，按客户端本地日期分桶绘制按用途拆分的卡片与 30 天堆叠柱状图（Tooltip 使用内部亮度层避免遮挡邻居柱子）。
 - **全局 `i18n` 与 sentence case**：全部用户可见文本、`aria-label` 与 `title` 均通过 [i18n.ts](../../desktop/src/lib/i18n.ts) 本地化并遵循 sentence case（工作模式简称 `WORK`/`CODE`/`PLAN`/`BUILD` 与专有缩写除外）；[SessionBrowserDialog](../../desktop/src/components/SessionBrowserDialog.tsx) 支持按工作区项目与状态（`All` / `In progress` / `Completed` / `Failed`）过滤。
 
+### 4.4 模型 / 服务错误呈现（`ErrorNotice`）
+
+- **呈现组件（[ErrorNotice.tsx](../../desktop/src/components/ErrorNotice.tsx)）**：两种密度复用同一套映射与 Token。**内联条**（`inline`）用于标题栏下方的主内容横幅——`--danger` 图标 + 短标题 + `View details` 展开原始 `code`／`message`，右侧按类别给出 `Reconnect` / `Open settings` 次级按钮与关闭按钮；**展开卡片**（`card`）用于对话流内的运行失败——`--radius-lg` 圆角、`--surface-raised` 底、`--border-subtle` 描边、`--danger` 图标、`13px` 半粗标题与 `12px` 描述，底部左侧 `View details`、右侧 `Button primary`（`Try again` / `Reconnect` / `Open settings`），桌面级关闭按钮置于卡片右上。
+- **映射（[errorPresentation.ts](../../desktop/src/lib/errorPresentation.ts)）**：依据 `crates/soyo-contract` 的稳定 `error_codes` 与传输层 HTTP 派生码划分 `rate_limit`（`rate_limited`、`limit_reached`、`quota_exceeded` 等）、`auth`（`authentication_error`、`needs_auth`、`credential_*`）、`network`（`transient_connection`、`model_timeout`、`model_connect_timeout` 等）、`helper`（`helper_*`、`ipc_error`）、`provider`（`server_error`、`model_unavailable` 等可重试）与 `request`（`provider_request_error`、`context_limit`、`output_limit` 等不可原样重试）；未知代码回退为 `Something went wrong` + 原文 `message`，并保留 `code` 于详情区，绝不吞掉原始错误。
+- **重试语义**：`Try again` 只对可重试类别出现，复用既有的提示重发路径（重放最近一条用户消息）；`helper` 类别调用既有 `reconnectHelper`，`auth` 类别打开 Settings 的 `Model & profiles` 页，`request` 与未知类别只提供详情与关闭。运行失败错误存放在独立的 `runError`，不会因 `get_bootstrap_state` 刷新而被清掉，也不会与顶部横幅重复显示。
+
 ---
 
 ## 5. 动效规范与可访问性
@@ -204,6 +210,12 @@
 | 新会话草稿态（已输入未发送，`1280×840`） | [lazy-draft-typed-dark-1280x840.png](screenshots/desktop/lazy-draft-typed-dark-1280x840.png) | — |
 | 新会话草稿态（空输入，`1280×840`） | — | [lazy-draft-empty-light-1280x840.png](screenshots/desktop/lazy-draft-empty-light-1280x840.png) |
 | 首条消息发出后会话落列（`1280×840`） | [lazy-session-created-dark-1280x840.png](screenshots/desktop/lazy-session-created-dark-1280x840.png) | — |
+
+模型 / 服务错误呈现（2026-11-30 起）：同一截图同时展示内联条（`helper_unavailable` → `Helper connection lost`，含 `View details` 与 `Reconnect`）与对话内展开卡片（`rate_limited` → `Usage limit reached`，含描述、`View details` 与主按钮 `Try again`），预览场景为 `?preview=1&scene=error&chrome=clean`：
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 错误内联条 + 运行失败卡片（`1280×840`） | [model-error-dark-1280x840.png](screenshots/desktop/model-error-dark-1280x840.png) | [model-error-light-1280x840.png](screenshots/desktop/model-error-light-1280x840.png) |
 
 ---
 

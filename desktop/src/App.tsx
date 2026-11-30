@@ -51,6 +51,7 @@ import { ClarificationDialog } from "./components/ClarificationDialog";
 import { Composer } from "./components/Composer";
 import { ContextSidebar } from "./components/ContextSidebar";
 import { ExportDialog } from "./components/ExportDialog";
+import { ErrorNotice } from "./components/ErrorNotice";
 import { LanguageDialog } from "./components/LanguageDialog";
 import { MarkdownRenderer } from "./components/MarkdownRenderer";
 import { GoalsDialog } from "./components/GoalsDialog";
@@ -164,6 +165,7 @@ const PREVIEW_SCENES: PreviewScene[] = [
   "markdown",
   "clarification",
   "peripheral",
+  "error",
 ];
 
 export function App() {
@@ -199,6 +201,7 @@ export function App() {
   const configChangeSessionId = useAppStore((s) => s.configChangeSessionId);
   const recoveryBanner = useAppStore((s) => s.recoveryBanner);
   const error = useAppStore((s) => s.error);
+  const runError = useAppStore((s) => s.runError);
   const theme = useAppStore((s) => s.theme);
   const inspectorOpenPref = useAppStore((s) => s.inspectorOpenPref);
   const helperReconnecting = useAppStore((s) => s.helperReconnecting);
@@ -232,6 +235,7 @@ export function App() {
   const setInspectorOpenPref = useAppStore((s) => s.setInspectorOpenPref);
   const reconnectHelper = useAppStore((s) => s.reconnectHelper);
   const clearError = useAppStore((s) => s.clearError);
+  const clearRunError = useAppStore((s) => s.clearRunError);
   const archiveSession = useAppStore((s) => s.archiveSession);
   const unarchiveSession = useAppStore((s) => s.unarchiveSession);
   const deleteSession = useAppStore((s) => s.deleteSession);
@@ -245,6 +249,14 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [locale, displayName]
   );
+  // "Try again" replays the latest user turn through the same submit path as
+  // the per-message retry affordance.
+  const lastUserPrompt = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "user") return messages[i].text;
+    }
+    return null;
+  }, [messages]);
 
   const previewMode = isBrowserPreview();
   const hidePreviewBar =
@@ -306,6 +318,20 @@ export function App() {
         targetScene === "approval" ? PREVIEW_APPROVAL_REQUEST : null,
       pendingInput:
         targetScene === "clarification" ? PREVIEW_INPUT_REQUEST : null,
+      ...(targetScene === "error"
+        ? {
+            // Show both presentations side by side in the preview: a command
+            // failure in the compact banner and a run failure in the card.
+            error: {
+              code: "helper_unavailable",
+              message: "helper process exited: connection reset",
+            },
+            runError: {
+              code: "rate_limited",
+              message: "provider returned HTTP 429",
+            },
+          }
+        : { error: null, runError: null }),
     });
     setForceHome(targetScene === "home");
     setBrowserPaneOpen(targetScene === "browser");
@@ -368,7 +394,7 @@ export function App() {
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages.length, thinkingEntries.length, pendingApproval]);
+  }, [messages.length, thinkingEntries.length, pendingApproval, runError]);
 
   const handleSceneChange = (nextScene: PreviewScene) => {
     setPreviewScene(nextScene);
@@ -1391,18 +1417,16 @@ export function App() {
           )}
 
           {error && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--danger)] bg-[var(--danger-surface)] px-4 py-2 text-xs text-[var(--danger)]">
-              <span>
-                <strong>{error.code}:</strong> {error.message}
-              </span>
-              <button
-                type="button"
-                onClick={clearError}
-                aria-label={t.a11y.dismissError}
-                className="rounded p-0.5 hover:bg-[var(--surface-hover)]"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
+            <div className="px-3 pt-2">
+              <ErrorNotice
+                error={error}
+                variant="inline"
+                messages={t}
+                onReconnect={() => void reconnectHelper()}
+                onOpenSettings={() => handleOpenSettings("profiles")}
+                onDismiss={clearError}
+                testId="app-error-banner"
+              />
             </div>
           )}
 
@@ -1698,6 +1722,23 @@ export function App() {
                       <ApprovalDialog
                         request={pendingApproval}
                         onReply={replyApproval}
+                      />
+                    )}
+
+                    {runError && (
+                      <ErrorNotice
+                        error={runError}
+                        variant="card"
+                        messages={t}
+                        onRetry={
+                          lastUserPrompt
+                            ? () => void submitPrompt(lastUserPrompt)
+                            : undefined
+                        }
+                        onReconnect={() => void reconnectHelper()}
+                        onOpenSettings={() => handleOpenSettings("profiles")}
+                        onDismiss={clearRunError}
+                        testId="run-error-card"
                       />
                     )}
 
