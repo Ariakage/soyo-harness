@@ -143,7 +143,7 @@ scopes = ["files:read"]
 
 运行中的 MCP 客户端在每次新 HTTP 请求前重新解析引用。OAuth 刷新采用跨进程刷新锁，并重新核对 scope、client 与 issuer，令牌轮换持续加入共享脱敏集合。撤销使引用永久失效，旧刷新结果不能恢复该引用。需要新授权时创建新的 reference。
 
-`soyo credentials` 是统一管理入口，除 `list`/`import`/`revoke` 外新增 `token issue`（为远程 helper 签发一次性显示的 bearer token，只持久化 SHA-256 摘要与 `run_kinds = ["remote"]` grant，撤销走同一 `revoke` 路径）、`rotate`（secret 类原地换值、`revision` 自增、引用不变）、`grant`/`grant-revoke`/`grant-list`（scoped 授予管理）与 `login`（不要求启用 server，但仍需一个已配置的 HTTP server 名绑定 scope）；`soyo mcp credentials` 委托同一实现。`import`/`revoke`/`rotate`/`grant`/`login`/`token issue` 各写一行脱敏 `credential.event` 审计到 `<credentials>/audit.log`（0600 append-only、写前校验不含已知 secret）。
+`soyo credentials` 是统一管理入口，除 `list`/`import`/`revoke` 外新增 `token issue`（为远程 helper 签发一次性显示的 bearer token，只持久化 SHA-256 摘要与 `run_kinds = ["remote"]` grant，撤销走同一 `revoke` 路径）、`rotate`（secret 类原地换值、`revision` 自增、引用不变）、`grant`/`grant-revoke`/`grant-list`（scoped 授予管理）与 `login`（不要求启用 server，但仍需一个已配置的 HTTP server 名绑定 scope）；`soyo mcp credentials` 委托同一实现。`grant-list` 为只读视图：持久 grant 记录加 `[[credentials.grants]]` 配置项（后者 `grant_id` 为 nil、不落库，删除配置即停止授权）；模型 profile 的 `api_key_ref` 与 stdio 注入一样经 `resolve_granted*` 的 scope＋grant 双门。`import`/`revoke`/`rotate`/`grant`/`login`/`token issue` 各写一行脱敏 `credential.event` 审计到 `<credentials>/audit.log`（0600 append-only、写前校验不含已知 secret）。
 
 ```sh
 soyo --config /path/to/config.toml credentials list
@@ -160,7 +160,7 @@ soyo --config /path/to/config.toml credentials grant-list
 
 凭据后端由 `[credentials] backend` 选择。默认 `file` 使用 state 目录下的 `credentials` 私有文件（`$XDG_STATE_HOME/soyo/credentials` 或 `~/.local/state/soyo/credentials`）：目录 0700、记录与锁文件 0600、独占文件＋原子替换，已有目录或文件的所有者、权限、符号链接及文件身份按私有存储约束校验。`system` 为 opt-in 后端（macOS Keychain，需启用 `security-framework` feature），secret material 由系统钥匙串托管、元数据索引仍走同一文件索引，scope／grant／撤销语义跨后端一致；平台不支持时在配置加载与打开两处都返回 `credential_backend_unavailable`，绝不静默回退到明文。
 
-stdio MCP 可用 `env_credential_refs`（目标环境名→凭据引用）在启动计划后把单个 secret 注入子进程环境；注入必须命中匹配的 scoped grant（`run_kinds` 含 `tool`、server_id／工具名／工作区身份／过期时间全部满足），无适用 grant 时启动返回 `credential_grant_denied`、绝不注入整套宿主凭据。
+stdio MCP 可用 `env_credential_refs`（目标环境名→凭据引用）在启动计划后把单个 secret 注入子进程环境；注入必须命中匹配的 scoped grant（`run_kinds` 含 `tool`、server_id／工具名／工作区身份／过期时间全部满足，持久 grant 记录与 `[[credentials.grants]]` 配置项均可满足），无适用 grant 时启动返回 `credential_grant_denied`、绝不注入整套宿主凭据。
 
 宿主默认把启动时已存在的配置、data、state、cache 与工作区 `.soyo/local` 加入原生保护集合。为活动凭据引用新建存储后，实际凭据目录也会强制加入保护集合。`host` 兼容模式在启用凭据引用或已有凭据存储目录时拒绝启动。模型使用注册后的 MCP 工具，凭据解析和最终请求注入由宿主处理。
 

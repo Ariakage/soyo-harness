@@ -154,11 +154,16 @@ pub(crate) fn model(
     name: &str,
     p: &Profile,
     anthropic_prompt_cache: bool,
+    workspace_id: Option<String>,
 ) -> Result<Arc<dyn Model>, BoundaryError> {
     let auth = match p.auth {
         Auth::None => Authentication::None,
-        Auth::Bearer => Authentication::Bearer(profile_api_key(config, name, p)?),
-        Auth::ApiKey => Authentication::ApiKey(profile_api_key(config, name, p)?),
+        Auth::Bearer => {
+            Authentication::Bearer(profile_api_key(config, name, p, workspace_id.as_deref())?)
+        }
+        Auth::ApiKey => {
+            Authentication::ApiKey(profile_api_key(config, name, p, workspace_id.as_deref())?)
+        }
     };
     let t = Arc::new(HttpTransport::new_with_environment(
         HttpConfig {
@@ -173,10 +178,18 @@ pub(crate) fn model(
         config.environment(),
     )?);
     /// Resolve a profile's API key: `api_key_env` reads the captured
-    /// environment; `api_key_ref` resolves through the credential store (scope
-    /// bound to `server_id = "profile.<name>"` and the exact `base_url`), so a
-    /// revoked/rotated reference fails the *next* resolve immediately.
-    fn profile_api_key(config: &Config, name: &str, p: &Profile) -> Result<String, BoundaryError> {
+    /// environment; `api_key_ref` resolves through the credential store. The
+    /// scope server id is `profile-<name>` (`valid_server_id` admits no `.`),
+    /// bound to the exact `base_url`, and resolution goes through the scoped
+    /// grant gate (`GrantRunKind::Profile` + `server_id` + workspace identity)
+    /// so a revoked, rotated or un-granted reference fails the *next* resolve
+    /// immediately.
+    fn profile_api_key(
+        config: &Config,
+        name: &str,
+        p: &Profile,
+        workspace_id: Option<&str>,
+    ) -> Result<String, BoundaryError> {
         if let Some(reference) = &p.api_key_ref {
             let reference = reference
                 .parse::<soyo_core::credentials::CredentialRef>()
@@ -186,8 +199,15 @@ pub(crate) fn model(
                         "Profile api_key_ref is not a valid credential reference",
                     )
                 })?;
+            let server_id = format!("profile-{name}");
+            if server_id.len() > 32 {
+                return Err(BoundaryError::new(
+                    "invalid_config",
+                    "Profile names used with api_key_ref must be at most 24 characters",
+                ));
+            }
             let scope = soyo_core::credentials::CredentialScope::for_mcp(
-                format!("profile.{name}"),
+                server_id.clone(),
                 &p.base_url,
                 Default::default(),
             )?;
@@ -204,7 +224,16 @@ pub(crate) fn model(
                 &config.state_dir,
                 registry,
             )?;
-            let resolved = store.resolve_sync(reference, &scope)?;
+            let grants = soyo_core::credentials::GrantStore::open(store.protected_path())?;
+            let resolved = store.resolve_granted_sync_with_config(
+                reference,
+                &scope,
+                &grants,
+                &config.credentials.grants,
+                soyo_core::credentials::GrantRunKind::Profile,
+                None,
+                workspace_id,
+            )?;
             return match resolved.value {
                 soyo_core::credentials::CredentialValue::Secret(value) => {
                     Ok(value.expose().to_owned())
@@ -412,6 +441,10 @@ pub fn build_runtime_with_health(
         .profiles
         .iter()
         .map(|(name, p)| {
+            let workspace_id =
+                soyo_core::global_memory::WorkspaceIdentity::from_path(&session.workspace)
+                    .map(|identity| identity.id)
+                    .ok();
             Ok((
                 name.clone(),
                 model(
@@ -419,6 +452,7 @@ pub fn build_runtime_with_health(
                     name,
                     p,
                     p.prompt_cache || (launch.anthropic_prompt_cache && name == profile),
+                    workspace_id,
                 )?,
             ))
         })

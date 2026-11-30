@@ -144,7 +144,7 @@ fn selected_model(config: &Config, profile_name: &str) -> Result<Arc<dyn Model>,
             "Goal profile is not present in current configuration",
         )
     })?;
-    super::model(config, profile_name, profile, false)
+    super::model(config, profile_name, profile, false, None)
 }
 
 #[derive(Debug, Clone)]

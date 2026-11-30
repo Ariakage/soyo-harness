@@ -584,6 +584,7 @@ fn build_child_runtime(
                     profile,
                     profile.prompt_cache
                         || (context.anthropic_prompt_cache && name == &task.profile),
+                    None,
                 )?,
             ))
         })
