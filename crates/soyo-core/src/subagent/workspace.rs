@@ -621,7 +621,8 @@ impl IsolatedWorkspace {
         }
         // Both fork kinds exclude ignored files at fork time, so both diffs
         // must scan with the same posture (`G-21`).
-        let current_manifest = scan_workspace_manifest(&self.child_dir, protected_paths, true, limits)?;
+        let current_manifest =
+            scan_workspace_manifest(&self.child_dir, protected_paths, true, limits)?;
         let mut all_paths = BTreeSet::new();
         all_paths.extend(self.base_manifest.keys().cloned());
         all_paths.extend(current_manifest.keys().cloned());
@@ -946,7 +947,10 @@ impl IsolatedWorkspace {
                     format!(
                         "parent file `{}` changed while the merge was running; {} file(s) were already written and are recorded in the merge journal",
                         item.rel,
-                        receipts.iter().filter(|receipt| receipt.operation != "unchanged").count()
+                        receipts
+                            .iter()
+                            .filter(|receipt| receipt.operation != "unchanged")
+                            .count()
                     ),
                 ));
             }

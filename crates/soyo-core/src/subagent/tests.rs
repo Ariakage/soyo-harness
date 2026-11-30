@@ -558,8 +558,9 @@ fn directory_copy_fork_excludes_gitignored_files_like_a_worktree_fork() {
         "ignored directories must not enter a directory-copy fork"
     );
     assert!(
-        ws.base_manifest.keys().all(|path| path != "secret.env"
-            && !path.starts_with("build/")),
+        ws.base_manifest
+            .keys()
+            .all(|path| path != "secret.env" && !path.starts_with("build/")),
         "ignored paths must not enter the fork baseline"
     );
 }

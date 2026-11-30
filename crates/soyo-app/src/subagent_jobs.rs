@@ -819,14 +819,12 @@ fn build_child_runtime(
     Ok(runtime)
 }
 
-/// Record a side-effect-free failed attempt (deterministic assembly failure or
-/// a Run-level boundary error) in one durable transition, mirroring the
-/// ordinary task path (`G-12`). The stored result is a synthetic Failed Run so
-/// the task row ends in `Failed` with the underlying error, never dangling in
-/// `Running`.
 /// Sum two optional Usage values across attempts. Missing sides stay missing;
 /// a value that was ever estimated stays marked estimated.
-fn accumulate_usage(total: Option<&soyo_core::contract::Usage>, next: Option<&soyo_core::contract::Usage>) -> Option<soyo_core::contract::Usage> {
+fn accumulate_usage(
+    total: Option<&soyo_core::contract::Usage>,
+    next: Option<&soyo_core::contract::Usage>,
+) -> Option<soyo_core::contract::Usage> {
     let (Some(total), Some(next)) = (total, next) else {
         return total.cloned().or_else(|| next.cloned());
     };
@@ -842,6 +840,11 @@ fn accumulate_usage(total: Option<&soyo_core::contract::Usage>, next: Option<&so
     })
 }
 
+/// Record a side-effect-free failed attempt (deterministic assembly failure or
+/// a Run-level boundary error) in one durable transition, mirroring the
+/// ordinary task path (`G-12`). The stored result is a synthetic Failed Run so
+/// the task row ends in `Failed` with the underlying error, never dangling in
+/// `Running`.
 async fn record_failed_attempt(
     store: &TaskStore,
     lease: &TaskLease,
@@ -855,7 +858,14 @@ async fn record_failed_attempt(
     let metrics = soyo_core::metrics::RunMetrics::default();
     let summary = TaskRunSummary::from_result(&result, timestamp()?)?;
     let task = store
-        .finish_subagent_attempt(lease, dispatch, summary, &metrics, job.clone(), timestamp()?)
+        .finish_subagent_attempt(
+            lease,
+            dispatch,
+            summary,
+            &metrics,
+            job.clone(),
+            timestamp()?,
+        )
         .await?;
     Ok(TaskRunOutcome {
         task,
@@ -1065,9 +1075,7 @@ pub async fn run_subagent_once(
             .execution_requests
             .saturating_add(metrics.execution_requests);
         updated.tool_calls = job.tool_calls.saturating_add(metrics.tool_calls);
-        updated.review_requests = job
-            .review_requests
-            .saturating_add(metrics.review_requests);
+        updated.review_requests = job.review_requests.saturating_add(metrics.review_requests);
         updated.compaction_requests = job
             .compaction_requests
             .saturating_add(metrics.compaction_requests);

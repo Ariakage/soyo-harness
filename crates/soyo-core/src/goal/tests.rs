@@ -1647,10 +1647,12 @@ async fn goal_lease_generation_fences_off_a_superseded_worker() {
         .unwrap();
 
     // It can no longer start a step either.
-    assert!(store
-        .begin_dispatch(&stalled, RunId::new(), 3_200, "2026-11-12T00:05:00Z".into())
-        .await
-        .is_err());
+    assert!(
+        store
+            .begin_dispatch(&stalled, RunId::new(), 3_200, "2026-11-12T00:05:00Z".into())
+            .await
+            .is_err()
+    );
 
     // The new owner drives the step; the stale generation can never finish it.
     let run_id = RunId::new();
@@ -1658,7 +1660,10 @@ async fn goal_lease_generation_fences_off_a_superseded_worker() {
         .begin_dispatch(&takeover, run_id, 3_300, "2026-11-12T00:06:00Z".into())
         .await
         .unwrap();
-    store.mark_running(&dispatch, &takeover, 3_400).await.unwrap();
+    store
+        .mark_running(&dispatch, &takeover, 3_400)
+        .await
+        .unwrap();
     let metrics = RunMetrics::default();
     let now = "2026-11-12T00:07:00Z".to_owned();
     assert_eq!(

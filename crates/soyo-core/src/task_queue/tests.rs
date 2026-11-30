@@ -1488,12 +1488,13 @@ async fn finish_subagent_attempt_preserves_a_concurrent_operator_discard() {
         let job = operator.subagent.as_mut().unwrap();
         job.discarded = true;
         job.merged = true;
-        job.merge_receipts.push(crate::subagent::SubagentMergeReceipt {
-            path: "kept.txt".into(),
-            operation: "created".into(),
-            pre_parent_sha256: None,
-            post_parent_sha256: Some("c".repeat(64)),
-        });
+        job.merge_receipts
+            .push(crate::subagent::SubagentMergeReceipt {
+                path: "kept.txt".into(),
+                operation: "created".into(),
+                pre_parent_sha256: None,
+                post_parent_sha256: Some("c".repeat(64)),
+            });
     }
     operator.updated_at = "2026-11-24T03:00:30Z".into();
     let revision = operator.revision;
