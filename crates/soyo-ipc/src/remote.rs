@@ -305,6 +305,22 @@ impl RemoteServer {
             let _ = write_error_response(reader.get_mut(), "404 Not Found", &[]).await;
             return Ok(RemoteAccept { peer, stream: None });
         }
+        // A client advertising a wire protocol this helper does not speak is
+        // always wrong; reject it before spending a token verification. The
+        // header is a hint — `helper_info.protocol_version` stays the binding
+        // negotiation — but a declared mismatch can never succeed.
+        if let Some(value) = head.header("x-soyo-protocol")
+            && value.trim().parse::<u32>().ok() != Some(crate::protocol::PROTOCOL_VERSION)
+        {
+            let version = crate::protocol::PROTOCOL_VERSION.to_string();
+            let _ = write_error_response(
+                reader.get_mut(),
+                "426 Upgrade Required",
+                &[("X-Soyo-Protocol", version.as_str())],
+            )
+            .await;
+            return Ok(RemoteAccept { peer, stream: None });
+        }
         let Some(token) = bearer_token(&head).map(str::to_owned) else {
             audit(
                 store,
@@ -564,6 +580,23 @@ pub async fn connect_remote(
             "helper_protocol",
             "remote helper response is not chunked; a proxy may be rewriting the tunnel",
         ));
+    }
+    // D-116 sends `X-Soyo-Protocol` on both tunnel heads; validate it here so a
+    // helper speaking a different wire version fails fast at the HTTP layer
+    // instead of after a confusing NDJSON handshake. The header is a hint, not
+    // the authority — `helper_info`'s `protocol_version` remains the binding
+    // version check — but a mismatch is always wrong, so reject it early.
+    if let Some(value) = head.header("x-soyo-protocol") {
+        let remote_version = value.trim().parse::<u32>().ok();
+        if remote_version != Some(crate::protocol::PROTOCOL_VERSION) {
+            return Err(DesktopError::new(
+                "helper_protocol",
+                format!(
+                    "remote helper speaks wire protocol {value} but this client requires {}; upgrade one side",
+                    crate::protocol::PROTOCOL_VERSION
+                ),
+            ));
+        }
     }
     Ok(Box::new(HttpTunnel::new(reader)))
 }
