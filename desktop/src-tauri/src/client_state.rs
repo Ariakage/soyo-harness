@@ -235,12 +235,9 @@ impl DesktopState {
     }
 
     pub async fn release_session(&self, session_id: Option<&str>) -> Result<(), DesktopError> {
-        self.call_rpc::<serde_json::Value>(
-            "release_session",
-            &json!({ "session_id": session_id }),
-        )
-        .await
-        .map(|_| ())
+        self.call_rpc::<serde_json::Value>("release_session", &json!({ "session_id": session_id }))
+            .await
+            .map(|_| ())
     }
 
     pub async fn compact_session(

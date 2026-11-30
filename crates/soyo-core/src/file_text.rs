@@ -841,7 +841,9 @@ fn prune_cache(root: &Path, cache_max_bytes: u64) {
             if !metadata.is_file() {
                 continue;
             }
-            let modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let modified = metadata
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
             total = total.saturating_add(metadata.len());
             entries.push((file.path(), metadata.len(), modified));
         }
@@ -1040,9 +1042,12 @@ mod tests {
         let len_a = size_of(&artifact_a.reference, &generous);
         // Backdate A's entry so eviction order is deterministic.
         let (id_a, _) = crate::media::parse_reference(&artifact_a.reference).unwrap();
-        let path_a = cache_root.join(id_a).join(cache_key(&generous.settings, "application/pdf"));
+        let path_a = cache_root
+            .join(id_a)
+            .join(cache_key(&generous.settings, "application/pdf"));
         let file = fs::OpenOptions::new().write(true).open(&path_a).unwrap();
-        file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
         drop(file);
 
         // Now extract B under a cap that fits B alone but not A + B.
@@ -1061,7 +1066,12 @@ mod tests {
         // A was older and must have been evicted; B survives.
         assert!(!path_a.exists());
         let (id_b, _) = crate::media::parse_reference(&artifact_b.reference).unwrap();
-        assert!(cache_root.join(id_b).join(cache_key(&tight.settings, "application/pdf")).exists());
+        assert!(
+            cache_root
+                .join(id_b)
+                .join(cache_key(&tight.settings, "application/pdf"))
+                .exists()
+        );
     }
 
     #[test]

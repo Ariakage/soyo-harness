@@ -642,7 +642,11 @@ async fn dispatch(
                     let include_archived = param_opt(&params, "include_archived")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    if include_archived { Some(None) } else { Some(Some(false)) }
+                    if include_archived {
+                        Some(None)
+                    } else {
+                        Some(Some(false))
+                    }
                 }
             };
             match filter {

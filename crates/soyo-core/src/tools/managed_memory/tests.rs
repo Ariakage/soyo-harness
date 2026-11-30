@@ -482,7 +482,8 @@ fn reupdate_without_ttl_preserves_expiry_and_explicit_ttl_replaces_it() {
     let timed = fixture.call("memory_update", json!({"operation_id":"op_timed","expected_revision":fixture.store.snapshot().unwrap().revision,"scope":"global","entry_id":fixture.store.snapshot().unwrap().entries[0].id,
         "facts":[{"id":"fact_theme","kind":"explicit_preference","text":"Use a dark theme.","expires_in_seconds":7200,"evidence":[{"kind":"user_message","ordinal":2}]}]}));
     assert!(fixture.execute(&timed).unwrap().ok);
-    let expiry = fixture.store.snapshot().unwrap().entries[0].facts
+    let expiry = fixture.store.snapshot().unwrap().entries[0]
+        .facts
         .iter()
         .find(|fact| fact.id == "fact_theme")
         .unwrap()
@@ -494,7 +495,8 @@ fn reupdate_without_ttl_preserves_expiry_and_explicit_ttl_replaces_it() {
         "facts":[{"id":"fact_theme","kind":"explicit_preference","text":"Use a dark theme everywhere.","evidence":[{"kind":"user_message","ordinal":2}]}]}));
     assert!(fixture.execute(&retouch).unwrap().ok);
     assert_eq!(
-        fixture.store.snapshot().unwrap().entries[0].facts
+        fixture.store.snapshot().unwrap().entries[0]
+            .facts
             .iter()
             .find(|fact| fact.id == "fact_theme")
             .unwrap()
@@ -507,7 +509,8 @@ fn reupdate_without_ttl_preserves_expiry_and_explicit_ttl_replaces_it() {
         "facts":[{"id":"fact_fresh","kind":"explicit_preference","text":"Prefer dark documentation.","evidence":[{"kind":"user_message","ordinal":2}]}]}));
     assert!(fixture.execute(&fresh).unwrap().ok);
     assert!(
-        fixture.store.snapshot().unwrap().entries[0].facts
+        fixture.store.snapshot().unwrap().entries[0]
+            .facts
             .iter()
             .find(|fact| fact.id == "fact_fresh")
             .unwrap()

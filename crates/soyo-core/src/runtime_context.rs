@@ -144,7 +144,12 @@ struct ProjectedMediaCounter<'a> {
     inner: Option<&'a dyn context_builder::RequestCounter>,
     file_text: Option<&'a crate::file_text::FileTextContext>,
     snapshot: std::sync::Arc<
-        Mutex<Option<(std::collections::BTreeSet<String>, std::sync::Arc<crate::media::MediaAttachments>)>>,
+        Mutex<
+            Option<(
+                std::collections::BTreeSet<String>,
+                std::sync::Arc<crate::media::MediaAttachments>,
+            )>,
+        >,
     >,
 }
 impl ProjectedMediaCounter<'_> {

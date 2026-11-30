@@ -2055,17 +2055,15 @@ enabled = true
 
         let store = soyo_app::task_queue::open_task_store(&cfg).unwrap();
         let parsed = soyo_app::session::parse_id(&session_id).expect("session id parses");
-        let task = soyo_core::task_queue::TaskRecord::new(
-            soyo_core::task_queue::TaskSeed {
-                session_id: parsed,
-                workspace: workspace.clone(),
-                profile: "fixture".into(),
-                mode: soyo_core::contract::WorkMode::Work,
-                permissions: soyo_core::contract::PermissionMode::Auto,
-                input: "guard me".into(),
-                now: "2026-11-30T00:00:00Z".into(),
-            },
-        )
+        let task = soyo_core::task_queue::TaskRecord::new(soyo_core::task_queue::TaskSeed {
+            session_id: parsed,
+            workspace: workspace.clone(),
+            profile: "fixture".into(),
+            mode: soyo_core::contract::WorkMode::Work,
+            permissions: soyo_core::contract::PermissionMode::Auto,
+            input: "guard me".into(),
+            now: "2026-11-30T00:00:00Z".into(),
+        })
         .unwrap();
         let task_id = task.id;
         store.create(task).await.unwrap();
@@ -2242,7 +2240,10 @@ enabled = true
             }
         }
         for id in &ids {
-            state.release_session_for(0, Some(id.as_str())).await.unwrap();
+            state
+                .release_session_for(0, Some(id.as_str()))
+                .await
+                .unwrap();
         }
         // Archive exactly one of them.
         state.set_session_archived(&ids[0], true).await.unwrap();

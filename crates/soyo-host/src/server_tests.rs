@@ -1530,7 +1530,9 @@ mod tests {
         let recovered: Vec<serde_json::Value> =
             local.call_typed("task_recover", &json!({})).await.unwrap();
         assert!(
-            !recovered.iter().any(|record| record["task_id"] == task_id.as_str()),
+            !recovered
+                .iter()
+                .any(|record| record["task_id"] == task_id.as_str()),
             "lease must still be alive inside the honored TTL window: {recovered:?}"
         );
         // At heartbeat+8s the honored lease (heartbeat+5s) expired ~3s ago.

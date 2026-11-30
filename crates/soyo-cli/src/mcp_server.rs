@@ -171,7 +171,7 @@ impl SoyoMcpServer {
             Arc::new(tokio::sync::Mutex::new(None));
         let terminal_writer = Arc::clone(&terminal);
         let call = tokio::spawn(async move {
-                let outcome = client
+            let outcome = client
                 .call_streaming::<_, SubmitPromptResultDto>("run_prompt", &params, events_tx)
                 .await;
             *terminal_writer.lock().await = Some(outcome);
@@ -181,8 +181,7 @@ impl SoyoMcpServer {
         // keeps streaming after we return; draining continues on a detached
         // task so the helper's channel never fills while the caller only
         // wanted the spawn acknowledgement (D-107: detach != cancel).
-        let identity =
-            wait_for_run_identity(&mut events_rx, RUN_STARTED_TIMEOUT, &terminal).await;
+        let identity = wait_for_run_identity(&mut events_rx, RUN_STARTED_TIMEOUT, &terminal).await;
         let terminal_after = Arc::clone(&terminal);
         tokio::spawn(async move {
             // Drain remaining events so the helper's channel never fills; the
@@ -390,7 +389,9 @@ async fn wait_for_run_identity(
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err(terminal_error_or(terminal, "timed out waiting for the run to start").await);
+            return Err(
+                terminal_error_or(terminal, "timed out waiting for the run to start").await,
+            );
         }
         match tokio::time::timeout(remaining, events.recv()).await {
             Ok(Some(DesktopStreamEnvelope::RawSchemaEvent { event })) => {
@@ -411,10 +412,11 @@ async fn wait_for_run_identity(
             }
             Ok(Some(_)) => {}
             Ok(None) => {
-                return Err(
-                    terminal_error_or(terminal, "helper closed the run stream before it started")
-                        .await,
-                );
+                return Err(terminal_error_or(
+                    terminal,
+                    "helper closed the run stream before it started",
+                )
+                .await);
             }
             Err(_) => {
                 return Err(
@@ -592,8 +594,8 @@ mod tests {
         assert_eq!(out["error"], "run not found in session");
     }
 
-    fn empty_terminal() -> Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>>
-    {
+    fn empty_terminal()
+    -> Arc<tokio::sync::Mutex<Option<Result<SubmitPromptResultDto, DesktopError>>>> {
         Arc::new(tokio::sync::Mutex::new(None))
     }
 

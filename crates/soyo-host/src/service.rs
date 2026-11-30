@@ -741,11 +741,8 @@ impl HostService {
     ) -> Result<SessionPageDto, DesktopError> {
         // The legacy boolean widens the page to active+archived rows; exact
         // filtering is the three-state `archived_filter` variant below.
-        self.list_sessions_page_filtered(
-            page,
-            if include_archived { None } else { Some(false) },
-        )
-        .await
+        self.list_sessions_page_filtered(page, if include_archived { None } else { Some(false) })
+            .await
     }
 
     /// Paginated session listing with the storage layer's three-state
@@ -1110,8 +1107,7 @@ impl HostService {
                 guard.connection_sessions.insert(owner.conn_id, wanted_sid);
                 target_sid = Some(wanted_sid);
             } else {
-                target_sid =
-                    guard.resolve_session_id_opts(None, owner.conn_id, params.create_new);
+                target_sid = guard.resolve_session_id_opts(None, owner.conn_id, params.create_new);
             }
 
             // Fast-path: steer only the active run of `target_sid` owned by `owner.conn_id`.
@@ -3149,7 +3145,13 @@ async fn drive_active_run(mut params: DriverParams) {
     while let Ok(event) = params.event_rx.try_recv() {
         let envelope =
             envelope_for_event(params.raw_events, &params.secrets, event, &mut tool_tracker);
-        deliver_envelope(&deliver_sink, &deliver_controls, deliver_run_id, envelope, &mut consumer_disconnected);
+        deliver_envelope(
+            &deliver_sink,
+            &deliver_controls,
+            deliver_run_id,
+            envelope,
+            &mut consumer_disconnected,
+        );
     }
     {
         let log = params.thinking_rx.borrow_and_update().clone();
