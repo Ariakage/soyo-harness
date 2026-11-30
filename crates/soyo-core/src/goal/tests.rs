@@ -1452,6 +1452,8 @@ async fn delegated_step_links_its_subagent_and_unknown_finish_never_replays() {
             DelegatedUsage {
                 request_count: 3,
                 tool_calls: 5,
+                review_requests: 1,
+                compaction_requests: 0,
                 active_seconds: 2,
                 usage: Some(Usage {
                     input_tokens: Some(4),
@@ -1475,7 +1477,9 @@ async fn delegated_step_links_its_subagent_and_unknown_finish_never_replays() {
     );
     assert_eq!(goal.steps[0].status, StepStatus::Failed);
     assert_eq!(goal.steps[0].subagent_id, Some(task_id));
-    assert_eq!(goal.usage.model_requests, 3);
+    // `G-09`: review requests count toward the Goal's model-request budget
+    // exactly like execution requests (3 execution + 1 review here).
+    assert_eq!(goal.usage.model_requests, 4);
     assert_eq!(goal.usage.tool_calls, 5);
     assert_eq!(goal.usage.active_seconds, 2);
     assert_eq!(goal.usage.input_tokens, 4);

@@ -1050,7 +1050,13 @@ impl GoalStore {
             record.usage.model_requests = record
                 .usage
                 .model_requests
-                .saturating_add(usage.request_count.max(1));
+                .saturating_add(
+                    usage
+                        .request_count
+                        .max(1)
+                        .saturating_add(usage.review_requests)
+                        .saturating_add(usage.compaction_requests),
+                );
             record.usage.tool_calls = record.usage.tool_calls.saturating_add(usage.tool_calls);
             record.usage.active_seconds = record
                 .usage

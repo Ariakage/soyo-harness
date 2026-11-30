@@ -611,11 +611,15 @@ enum DelegatedAttempt {
         task: TaskRecord,
         result: RunResult,
         verification: Option<StepVerificationResult>,
+        /// Active time up to the child's terminal state, before the host merge
+        /// and verifier (`G-22`).
+        child_elapsed: Duration,
     },
     Unknown {
         task: TaskRecord,
         result: RunResult,
         error: ErrorInfo,
+        child_elapsed: Duration,
     },
 }
 
@@ -661,6 +665,8 @@ fn delegated_usage(task: &TaskRecord, result: &RunResult, elapsed: Duration) -> 
     DelegatedUsage {
         request_count: job.map_or(0, |job| job.execution_requests),
         tool_calls: job.map_or(0, |job| job.tool_calls),
+        review_requests: job.map_or(0, |job| job.review_requests),
+        compaction_requests: job.map_or(0, |job| job.compaction_requests),
         active_seconds: u64::try_from(elapsed.as_millis())
             .unwrap_or(u64::MAX)
             .div_ceil(1000),
@@ -673,6 +679,8 @@ fn delegated_usage(task: &TaskRecord, result: &RunResult, elapsed: Duration) -> 
 fn delegated_metrics(usage: &DelegatedUsage, elapsed: Duration) -> RunMetrics {
     RunMetrics {
         execution_requests: usage.request_count,
+        review_requests: usage.review_requests,
+        compaction_requests: usage.compaction_requests,
         tool_calls: usage.tool_calls,
         duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         ..Default::default()
@@ -798,6 +806,28 @@ async fn run_delegated_step(
                 "Goal active time budget is exhausted",
             ));
         }
+        let remaining_requests = goal
+            .budget
+            .max_model_requests
+            .saturating_sub(goal.usage.model_requests);
+        let remaining_tool_calls = goal
+            .budget
+            .max_tool_calls
+            .saturating_sub(goal.usage.tool_calls);
+        if remaining_requests == 0 || remaining_tool_calls == 0 {
+            return Err(failure(
+                "goal_budget",
+                "Goal model-request or tool-call budget is exhausted",
+            ));
+        }
+        // Hand the remaining Goal budget to the worker so the child is capped
+        // in real time instead of being reconciled only after it returns
+        // (`G-09`).
+        let budget_cap = subagent_jobs::DelegatedBudgetCap {
+            model_requests: usize::try_from(remaining_requests).unwrap_or(usize::MAX),
+            tool_calls: usize::try_from(remaining_tool_calls).unwrap_or(usize::MAX),
+            active_seconds: remaining,
+        };
         let timeout_secs = limits.limits.default_timeout.as_secs().min(remaining).max(1);
         let args = SpawnArgs {
             label: goal_delegation_label(step),
@@ -850,7 +880,13 @@ async fn run_delegated_step(
             accept_config_change: context.accept_config_change,
             cancellation: context.cancellation.clone(),
         };
-        let outcome = subagent_jobs::run_subagent_once(config, task_id, task_context).await?;
+        let outcome =
+            subagent_jobs::run_subagent_once(config, task_id, task_context, Some(budget_cap))
+                .await?;
+        // Active time is measured up to the child's terminal state, before the
+        // host merge and verifier. The verifier's own duration is accounted
+        // separately in the store, so it is never double-counted (`G-22`).
+        let child_elapsed = started.elapsed();
         let task = outcome.task;
         let finish = delegated_finish(task.status);
         let child = outcome.result;
@@ -870,7 +906,7 @@ async fn run_delegated_step(
                                     .usage
                                     .active_seconds
                                     .saturating_add(
-                                        u64::try_from(started.elapsed().as_millis())
+                                        u64::try_from(child_elapsed.as_millis())
                                             .unwrap_or(u64::MAX)
                                             .div_ceil(1000),
                                     );
@@ -938,6 +974,7 @@ async fn run_delegated_step(
                     task,
                     result,
                     verification,
+                    child_elapsed,
                 })
             }
             DelegatedFinish::Failed => {
@@ -962,6 +999,7 @@ async fn run_delegated_step(
                     task,
                     result,
                     verification: None,
+                    child_elapsed,
                 })
             }
             DelegatedFinish::Unknown => {
@@ -977,6 +1015,7 @@ async fn run_delegated_step(
                     task,
                     result,
                     error,
+                    child_elapsed,
                 })
             }
         }
@@ -995,15 +1034,15 @@ async fn run_delegated_step(
         return Err(error);
     }
     let attempt = attempt?;
-    let elapsed = started.elapsed();
     match attempt {
         DelegatedAttempt::Finished {
             task,
             result,
             verification,
+            child_elapsed,
         } => {
-            let usage = delegated_usage(&task, &result, elapsed);
-            let metrics = delegated_metrics(&usage, elapsed);
+            let usage = delegated_usage(&task, &result, child_elapsed);
+            let metrics = delegated_metrics(&usage, child_elapsed);
             let goal = store
                 .finish_dispatch_with_verification(
                     lease,
@@ -1025,8 +1064,9 @@ async fn run_delegated_step(
             task,
             result,
             error,
+            child_elapsed,
         } => {
-            let usage = delegated_usage(&task, &result, elapsed);
+            let usage = delegated_usage(&task, &result, child_elapsed);
             let goal = store
                 .finish_unknown_dispatch(lease, &dispatch, usage, error, timestamp()?)
                 .await?;

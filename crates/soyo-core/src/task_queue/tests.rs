@@ -374,6 +374,8 @@ fn subagent_job(parent: SessionId, workspace: PathBuf) -> crate::subagent::Persi
         step_traces: Vec::new(),
         usage: None,
         execution_requests: 0,
+        review_requests: 0,
+        compaction_requests: 0,
         tool_calls: 0,
         merged: false,
         discarded: false,

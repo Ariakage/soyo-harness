@@ -87,10 +87,18 @@ pub struct PersistentSubagentJob {
     pub step_traces: Vec<SubagentStepTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Model requests consumed by every attempt so far. Retries continue the
+    /// same cumulative budget instead of restarting it (`G-22`).
     #[serde(default)]
     pub execution_requests: u64,
     #[serde(default)]
     pub tool_calls: u64,
+    /// Review/compaction requests are model requests too; they accumulate here
+    /// so the Goal budget can count them (`G-09`).
+    #[serde(default)]
+    pub review_requests: u64,
+    #[serde(default)]
+    pub compaction_requests: u64,
     /// A merge was applied to the parent at least once.
     #[serde(default)]
     pub merged: bool,
@@ -121,6 +129,8 @@ impl PersistentSubagentJob {
         stored.usage = attempt.usage;
         stored.execution_requests = attempt.execution_requests;
         stored.tool_calls = attempt.tool_calls;
+        stored.review_requests = attempt.review_requests;
+        stored.compaction_requests = attempt.compaction_requests;
         if stored.policy_snapshot.is_none() {
             stored.policy_snapshot = attempt.policy_snapshot;
         }
@@ -799,6 +809,8 @@ mod tests {
             step_traces: vec![],
             usage: None,
             execution_requests: 0,
+            review_requests: 0,
+            compaction_requests: 0,
             tool_calls: 0,
             merged: false,
             discarded: false,

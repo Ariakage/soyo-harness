@@ -44,6 +44,16 @@ fn failure(code: &str, message: &str) -> BoundaryError {
     )
 }
 
+/// Remaining Goal budget handed to one delegated persistent attempt (`G-09`).
+/// The worker caps its RuntimeLimits by these so a delegated child cannot
+/// outspend the Goal in real time and only be detected after it returns.
+#[derive(Debug, Clone, Copy)]
+pub struct DelegatedBudgetCap {
+    pub model_requests: usize,
+    pub tool_calls: usize,
+    pub active_seconds: u64,
+}
+
 fn now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -547,6 +557,7 @@ struct ChildRuntimeRequest<'a> {
     run_id: RunId,
     child_store: Arc<SubagentStore>,
     context: &'a mut TaskRunContext,
+    budget_cap: Option<DelegatedBudgetCap>,
 }
 
 fn build_child_runtime(
@@ -562,6 +573,7 @@ fn build_child_runtime(
         run_id,
         child_store,
         context,
+        budget_cap,
     } = request;
     let selected = config
         .profiles
@@ -681,8 +693,30 @@ fn build_child_runtime(
         write_max_bytes: limits_cfg.write_max_bytes,
         ..Default::default()
     };
-    limits.model_requests = limits.model_requests.max(1);
-    limits.tool_calls = limits.tool_calls.max(1);
+    if let Some(cap) = budget_cap {
+        // The Goal's remaining budget is a hard cap in real time (`G-09`).
+        limits.model_requests = limits.model_requests.min(cap.model_requests);
+        limits.tool_calls = limits.tool_calls.min(cap.tool_calls);
+        limits.active_time = limits
+            .active_time
+            .min(Duration::from_secs(cap.active_seconds.max(1)));
+    }
+    // Retries continue one subagent's cumulative budget rather than restarting
+    // it (`G-22`): subtract what earlier attempts already consumed. A retry
+    // with nothing left fails closed below instead of silently getting a fresh
+    // allowance.
+    let consumed_requests = usize::try_from(job.execution_requests).unwrap_or(usize::MAX);
+    let consumed_tools = usize::try_from(job.tool_calls).unwrap_or(usize::MAX);
+    let remaining_requests = limits.model_requests.saturating_sub(consumed_requests);
+    let remaining_tools = limits.tool_calls.saturating_sub(consumed_tools);
+    if remaining_requests == 0 || remaining_tools == 0 {
+        return Err(failure(
+            "task_budget",
+            "persistent subagent has consumed its cumulative model-request or tool-call budget",
+        ));
+    }
+    limits.model_requests = remaining_requests;
+    limits.tool_calls = remaining_tools;
     let mut review = ReviewConfig::new(task.profile.clone());
     review.review_profile = config.review.profile.clone();
     review.max_output_tokens = config.review.max_output_tokens;
@@ -787,6 +821,24 @@ fn build_child_runtime(
 /// ordinary task path (`G-12`). The stored result is a synthetic Failed Run so
 /// the task row ends in `Failed` with the underlying error, never dangling in
 /// `Running`.
+/// Sum two optional Usage values across attempts. Missing sides stay missing;
+/// a value that was ever estimated stays marked estimated.
+fn accumulate_usage(total: Option<&soyo_core::contract::Usage>, next: Option<&soyo_core::contract::Usage>) -> Option<soyo_core::contract::Usage> {
+    let (Some(total), Some(next)) = (total, next) else {
+        return total.cloned().or_else(|| next.cloned());
+    };
+    let add = |left: Option<u64>, right: Option<u64>| match (left, right) {
+        (None, None) => None,
+        (left, right) => Some(left.unwrap_or(0).saturating_add(right.unwrap_or(0))),
+    };
+    Some(soyo_core::contract::Usage {
+        input_tokens: add(total.input_tokens, next.input_tokens),
+        output_tokens: add(total.output_tokens, next.output_tokens),
+        cached_input_tokens: add(total.cached_input_tokens, next.cached_input_tokens),
+        estimated: total.estimated || next.estimated,
+    })
+}
+
 async fn record_failed_attempt(
     store: &TaskStore,
     lease: &TaskLease,
@@ -814,6 +866,7 @@ pub async fn run_subagent_once(
     config: &soyo_core::config::Config,
     task_id: TaskId,
     mut context: TaskRunContext,
+    budget_cap: Option<DelegatedBudgetCap>,
 ) -> Result<TaskRunOutcome, BoundaryError> {
     let persistence = open_subagent_persistence(config)?;
     let store = persistence.store().clone();
@@ -877,6 +930,7 @@ pub async fn run_subagent_once(
                         run_id,
                         child_store: child_store.clone(),
                         context: &mut context,
+                        budget_cap,
                     },
                 )?;
                 Ok((workspace, session, child_store, runtime))
@@ -1004,9 +1058,17 @@ pub async fn run_subagent_once(
         updated.changed_files = changed_files;
         updated.conflicts = conflicts;
         updated.step_traces = child_store.take_traces();
-        updated.execution_requests = metrics.execution_requests;
-        updated.tool_calls = metrics.tool_calls;
-        updated.usage = metrics.execution_usage.clone();
+        updated.execution_requests = job
+            .execution_requests
+            .saturating_add(metrics.execution_requests);
+        updated.tool_calls = job.tool_calls.saturating_add(metrics.tool_calls);
+        updated.review_requests = job
+            .review_requests
+            .saturating_add(metrics.review_requests);
+        updated.compaction_requests = job
+            .compaction_requests
+            .saturating_add(metrics.compaction_requests);
+        updated.usage = accumulate_usage(job.usage.as_ref(), metrics.execution_usage.as_ref());
         let summary = TaskRunSummary::from_result(&result, timestamp()?)?;
         store
             .finish_subagent_attempt(&lease, &dispatch, summary, &metrics, updated, timestamp()?)
@@ -1023,5 +1085,38 @@ pub async fn run_subagent_once(
         (Ok(outcome), Ok(())) => Ok(outcome),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accumulate_usage;
+    use soyo_core::contract::Usage;
+
+    #[test]
+    fn usage_accumulates_across_attempts_without_losing_missing_or_estimated_markers() {
+        let first = Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cached_input_tokens: None,
+            estimated: false,
+        };
+        let second = Usage {
+            input_tokens: Some(5),
+            output_tokens: None,
+            cached_input_tokens: Some(3),
+            estimated: true,
+        };
+        let total = accumulate_usage(Some(&first), Some(&second)).unwrap();
+        assert_eq!(total.input_tokens, Some(15));
+        assert_eq!(total.output_tokens, Some(2));
+        assert_eq!(total.cached_input_tokens, Some(3));
+        assert!(total.estimated);
+        // A first attempt with no reported usage keeps the second attempt's.
+        assert_eq!(
+            accumulate_usage(None, Some(&second)).unwrap().input_tokens,
+            Some(5)
+        );
+        assert!(accumulate_usage(None, None).is_none());
     }
 }

@@ -609,6 +609,11 @@ impl GoalRunSummary {
 pub struct DelegatedUsage {
     pub request_count: u64,
     pub tool_calls: u64,
+    /// Review requests the child made; the Goal budget counts them like any
+    /// other model request (`G-09`).
+    pub review_requests: u64,
+    /// Compaction requests the child made (automatic compaction is opt-in).
+    pub compaction_requests: u64,
     pub active_seconds: u64,
     pub usage: Option<Usage>,
 }

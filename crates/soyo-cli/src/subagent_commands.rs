@@ -332,7 +332,7 @@ pub async fn run(action: &SubagentAction, cli: &Cli, config: &Config) -> Result<
                 cancel,
                 *accept_config_change,
             )?;
-            let outcome = subagent_jobs::run_subagent_once(config, task_id, context).await?;
+            let outcome = subagent_jobs::run_subagent_once(config, task_id, context, None).await?;
             println!(
                 "{}",
                 json!({"schema_version": 1, "data": {"task": outcome.task, "run": outcome.result}})

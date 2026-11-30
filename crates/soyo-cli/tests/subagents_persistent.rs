@@ -838,3 +838,47 @@ fn deterministic_assembly_failure_marks_the_job_failed_not_running() {
     );
     // No lease is left behind: the solo continue exits cleanly.
 }
+
+#[test]
+fn retries_do_not_reset_the_cumulative_subagent_budget() {
+    // `G-22`: the per-subagent request cap is cumulative across attempts, not a
+    // per-attempt allowance. A job that already consumed its whole cap fails
+    // the next attempt terminally instead of getting a fresh allowance.
+    let (url, _requests) = fixture::server_dynamic(4, |_, req| {
+        let tools = tool_message_map(req);
+        ("application/json", persistent_spawn_body(&tools))
+    })
+    .unwrap();
+    let sandbox = CliSandbox::new(&url);
+    init_git(sandbox.workspace.path());
+    let parent = sandbox.run_json("MAIN_PERSISTENT");
+    let id = parse_spawned_id(&parent);
+
+    // Pretend earlier attempts already consumed the model-request budget.
+    let db = sandbox.data_dir().join("tasks/tasks.sqlite3");
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let record: String = connection
+        .query_row("SELECT record FROM tasks WHERE id=?1", [&id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut record: Value = serde_json::from_str(&record).unwrap();
+    record["subagent"]["execution_requests"] = json!(10_000_000u64);
+    connection
+        .execute(
+            "UPDATE tasks SET record=?2 WHERE id=?1",
+            rusqlite::params![&id, serde_json::to_string(&record).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let continued = sandbox.subagent(&["continue", &id]);
+    assert!(
+        !continued.status.success(),
+        "an exhausted cumulative budget must fail the attempt"
+    );
+    let status = sandbox.subagent(&["status", &id]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["data"]["subagent"]["state"], "failed");
+    assert_eq!(status["data"]["subagent"]["error"]["code"], "task_budget");
+}
