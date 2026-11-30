@@ -216,6 +216,8 @@ N3 已实现 `~/.soyo/MEMORY.md` 与主题资料目录，提供默认读取／�
 
 先做受控父子任务，再考虑多层委派与更复杂协作。验收包含两个独立改动的隔离、冲突处理、总预算与取消；子任务需要有可核验的产物与合并结果。
 
+**后续规划：长时间运行稳定性测试**——持久子 Agent 在小时级运行与多次进程重启下的稳定性列入后续范围，覆盖：lease 心跳续期与过期接管、作业表与 OutputStore 产物的增长／回收曲线、崩溃恢复后 `waiting_unknown` 的显式处置演练、连续多次 `continue` 的幂等性，以及进程／FD／磁盘用量在长跑中的有界性。验收以固定场景的持续运行报告为准，不以单次短跑通过代替；sandbox scratch 等临时资源的落盘位置与回收一并纳入观测（见 D-121）。
+
 ## F-10 联网读取与浏览器
 
 BrowserProvider 首版候选为托管 Chromium／Playwright MCP worker，通过原生后端约束。URL／搜索、ARIA 快照、页面交互、截图、文件、登录、后台任务及策略见[Browser 设计](browser.md)，任务为 DEV-079 至 DEV-083。
@@ -367,6 +369,8 @@ Goal 生命周期与四工作模式分别表达。每次工具执行经过当前
 **已实现增量（D-111）**：**自动推进链**——`GoalRecord.auto_chain` opt-in（`goal start --auto --chain` 或 `[goal] auto_chain`），步骤宿主 verifier `passed`＋`confirmed_verifiers_digest` 未变＋预算未超＋无 `waiting_unknown` 时持久 worker 自动调度下一 pending 步骤的 Run + verifier，每步独立 Run／租约／dispatch 记录；verifier 失败仍在 `max_replans` 内 `replan_failed_step`，unknown／取消／超时／`!verifiers_confirmed()` 各进入既有 `waiting`／`blocked`／`limit_reached` 且绝不自动重放。普通 `start --auto`（未开启 `auto_chain`）不被 `goal worker` 隐式恢复——持久自动推进只属于显式链式授权。`goal status`／`report` 展示链进度；桌面端经 helper `goal_start` 时按 `[goal] auto_chain` 配置启用。详见[Goal 设计](goal.md)。
 
 **已实现增量（D-112）**：**Goal×子 Agent 委派**（依赖 D-109/D-110）——`GoalStep.delegate.subagent` 使委派 step 以 `run_kind = "subagent"` 持久任务执行，Goal worker 在自身 lease 心跳下等待子 Agent 终态，宿主合并隔离工作区变更后再执行已确认的 `StepVerifier`；子 Agent 自述、合并冲突与已知失败、`waiting_unknown`／取消／超时的保守停止均保持既有语义。委派步骤必须有 verifier，`goal plan`／`--plan-file` 可提议，经 `goal confirm` 锁定；`goals.sqlite3` v2→v3 增加 `dispatches.subagent_id` 关联。结合 `auto_chain` 可跨 run 自动推进 Goal 链，`goal status`／`report` 展示子任务 id 与状态；TUI／桌面端 Goal 面板展示为后续增量。详见[Goal 设计](goal.md)与[受控子 Agent](subagents.md)。
+
+**后续规划：长时间 Goal 稳定性测试**——跨天级多步骤 `auto_chain` 与委派链的稳定性列入后续范围，覆盖：长链下的预算与 Compact 切换、Goal／step 持久记录与事件的增长曲线、worker 进程重启与租约 fencing 的实际演练（D-120 G-18）、跨日调度与暂停／恢复／崩溃中断的一致性，以及 unknown 保守停止在长链中的正确触发率。验收以固定场景的持续运行报告为准，并与 F-12 的版本回归评估夹具联动（长跑场景可重放、可比较）。
 
 ## F-21 实验性程序化工具编排（已实现 · opt-in）
 
