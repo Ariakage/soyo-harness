@@ -38,19 +38,27 @@ impl SdkCredentialStore for McpCredentialStore {
         let reference = self.reference;
         let scope = self.scope.clone();
         let inner = self.store.inner().clone();
-        tokio::task::spawn_blocking(move || inner.index.load_oauth(reference, &scope))
-            .await
-            .map_err(|_| auth_error(worker_error()))?
-            .map_err(auth_error)
+        tokio::task::spawn_blocking(move || {
+            inner
+                .index
+                .load_oauth(reference, &scope, inner.backend.as_ref())
+        })
+        .await
+        .map_err(|_| auth_error(worker_error()))?
+        .map_err(auth_error)
     }
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
         let reference = self.reference;
         let scope = self.scope.clone();
         let inner = self.store.inner().clone();
-        tokio::task::spawn_blocking(move || inner.index.save_oauth(reference, &scope, credentials))
-            .await
-            .map_err(|_| auth_error(worker_error()))?
-            .map_err(auth_error)
+        tokio::task::spawn_blocking(move || {
+            inner
+                .index
+                .save_oauth(reference, &scope, credentials, inner.backend.as_ref())
+        })
+        .await
+        .map_err(|_| auth_error(worker_error()))?
+        .map_err(auth_error)
     }
     async fn clear(&self) -> Result<(), AuthError> {
         self.store
@@ -77,7 +85,9 @@ impl SdkCredentialStore for McpCredentialStore {
         let credentials = credentials.clone();
         let inner = self.store.inner().clone();
         tokio::task::spawn_blocking(move || {
-            inner.index.reject_oauth(reference, &scope, &credentials)
+            inner
+                .index
+                .reject_oauth(reference, &scope, &credentials, inner.backend.as_ref())
         })
         .await
         .map_err(|_| auth_error(worker_error()))?

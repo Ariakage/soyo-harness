@@ -521,12 +521,22 @@ impl IndexDir {
         self.write_record(&record)
     }
 
-    // ---- OAuth refresh paths (file backend inline material) ----------------
+    // ---- OAuth refresh paths ----------------------------------------------
+    //
+    // The `file` backend keeps material inline in the record (the caller's data
+    // lock is already held; calling back into `FileMaterialBackend` would
+    // re-acquire the same record lock). Every other backend owns the material:
+    // reads and writes go through `MaterialBackend`, and an inline copy left in
+    // the record by the pre-fix save path is treated as a legacy source and
+    // migrated out. The index owns the metadata tombstone, revision and scope
+    // checks; all three operations run under both the SDK refresh guard and the
+    // per-record data lock.
 
     pub(super) fn load_oauth(
         &self,
         reference: CredentialRef,
         scope: &CredentialScope,
+        backend: &dyn MaterialBackend,
     ) -> Result<Option<StoredCredentials>, BoundaryError> {
         let _lock = self.data_lock(reference)?;
         let record = self.read_record(reference)?;
@@ -534,8 +544,37 @@ impl IndexDir {
         if record.metadata.revoked {
             return Ok(None);
         }
-        match record.material {
-            Some(MaterialRecord::OAuth { credentials }) => {
+        let material = if backend.name() == "file" {
+            record.material.clone()
+        } else {
+            match backend.get(reference) {
+                Ok(material) => Some(material),
+                // Legacy split state from the pre-fix save path: the newest
+                // token sits inline in the file record while the backend copy
+                // is missing or stale. Migrate the inline copy into the owning
+                // backend so this and every later resolve agree on one value.
+                Err(err) if err.0.code == "credential_not_found" => {
+                    if let Some(material) = record.material.clone() {
+                        backend.put(reference, &material)?;
+                        let mut migrated = record;
+                        migrated.material = None;
+                        self.write_record(&migrated)?;
+                        Some(material)
+                    } else {
+                        None
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let Some(material) = material else {
+            // Active record without material anywhere: the SDK treats this as
+            // "no stored credentials" and re-authenticates; the following save
+            // binds the fresh credentials to the same reference.
+            return Ok(None);
+        };
+        match material {
+            MaterialRecord::OAuth { credentials } => {
                 self.inner
                     .secrets
                     .register(&CredentialValue::OAuth(credentials.clone()).secrets()?)?;
@@ -553,6 +592,7 @@ impl IndexDir {
         reference: CredentialRef,
         scope: &CredentialScope,
         credentials: StoredCredentials,
+        backend: &dyn MaterialBackend,
     ) -> Result<(), BoundaryError> {
         let _lock = self.data_lock(reference)?;
         let mut record = self.read_record(reference)?;
@@ -563,36 +603,73 @@ impl IndexDir {
                 "Revoked credentials cannot be restored by a refresh",
             ));
         }
-        let Some(MaterialRecord::OAuth {
-            credentials: old, ..
-        }) = record.material.as_ref()
-        else {
-            return Err(error(
-                "credential_kind",
-                "Credential reference does not contain OAuth material",
-            ));
+        let inline = backend.name() == "file";
+        let existing = if inline {
+            record.material.clone()
+        } else {
+            match backend.get(reference) {
+                Ok(material) => Some(material),
+                Err(err) if err.0.code == "credential_not_found" => record.material.clone(),
+                Err(err) => return Err(err),
+            }
         };
-        if (!old.client_id.is_empty() && old.client_id != credentials.client_id)
-            || old
-                .issuer
-                .as_ref()
-                .is_some_and(|issuer| Some(issuer) != credentials.issuer.as_ref())
-        {
-            return Err(error(
-                "credential_scope",
-                "OAuth client or issuer differs from the bound credential",
-            ));
+        let old = match existing {
+            Some(MaterialRecord::OAuth { credentials }) => Some(credentials),
+            Some(_) => {
+                return Err(error(
+                    "credential_kind",
+                    "Credential reference does not contain OAuth material",
+                ));
+            }
+            // Placeholder or missing material: nothing to bind against. The
+            // scope equality check below still binds server, audience and
+            // scopes; only the client/issuer continuity check is skipped.
+            None => None,
+        };
+        if let Some(old) = &old {
+            if (!old.client_id.is_empty() && old.client_id != credentials.client_id)
+                || old
+                    .issuer
+                    .as_ref()
+                    .is_some_and(|issuer| Some(issuer) != credentials.issuer.as_ref())
+            {
+                return Err(error(
+                    "credential_scope",
+                    "OAuth client or issuer differs from the bound credential",
+                ));
+            }
         }
-        let mut known = CredentialValue::OAuth(old.clone()).secrets()?;
+        let mut known = match &old {
+            Some(old) => CredentialValue::OAuth(old.clone()).secrets()?,
+            None => Vec::new(),
+        };
         known.extend(CredentialValue::oauth(credentials.clone()).secrets()?);
         self.inner.secrets.register(&known)?;
         CredentialValue::oauth(credentials.clone()).validate_scope(scope)?;
         self.check_record_metadata(&record.metadata)?;
-        record.material = Some(MaterialRecord::OAuth {
-            credentials: Box::new(credentials),
-        });
         record.metadata.revision = next_revision(record.metadata.revision)?;
-        self.write_record(&record)
+        if inline {
+            // Inline material: one atomic record write carries the new
+            // material and the revision bump together.
+            record.material = Some(MaterialRecord::OAuth {
+                credentials: Box::new(credentials),
+            });
+            self.write_record(&record)
+        } else {
+            // Backend-owned material: the material write lands in the backend
+            // first, then the index record carries only the revision bump —
+            // plaintext never enters the file index. A crash between the two
+            // leaves the new material live at the old revision, which resolves
+            // correctly (scope/revocation are metadata-side).
+            backend.put(
+                reference,
+                &MaterialRecord::OAuth {
+                    credentials: Box::new(credentials),
+                },
+            )?;
+            record.material = None;
+            self.write_record(&record)
+        }
     }
 
     pub(super) fn reject_oauth(
@@ -600,24 +677,35 @@ impl IndexDir {
         reference: CredentialRef,
         scope: &CredentialScope,
         rejected: &StoredCredentials,
+        backend: &dyn MaterialBackend,
     ) -> Result<(), BoundaryError> {
         let _lock = self.data_lock(reference)?;
         let mut record = self.read_record(reference)?;
         check_scope(&record, scope)?;
         if record.metadata.revoked {
+            record.material = None;
             return self.write_record(&record);
         }
+        let inline = backend.name() == "file";
+        let existing = if inline {
+            record.material.clone()
+        } else {
+            match backend.get(reference) {
+                Ok(material) => Some(material),
+                Err(err) if err.0.code == "credential_not_found" => record.material.clone(),
+                Err(err) => return Err(err),
+            }
+        };
         let Some(MaterialRecord::OAuth {
             credentials: current,
             ..
-        }) = record.material.as_ref()
+        }) = existing
         else {
-            return Err(error(
-                "credential_kind",
-                "Credential reference does not contain OAuth material",
-            ));
+            // No material anywhere: nothing can match the rejected value, so
+            // there is nothing to revoke. Leave the record unchanged.
+            return Ok(());
         };
-        let encoded_current = serde_json::to_vec(current).map_err(|_| {
+        let encoded_current = serde_json::to_vec(&current).map_err(|_| {
             error(
                 "credential_corrupt",
                 "Stored OAuth credential cannot be compared",
@@ -635,10 +723,23 @@ impl IndexDir {
         self.inner
             .secrets
             .register(&CredentialValue::OAuth(current.clone()).secrets()?)?;
-        record.material = None;
-        record.metadata.revoked = true;
-        record.metadata.revision = next_revision(record.metadata.revision)?;
-        self.write_record(&record)
+        if backend.name() == "file" {
+            // Inline material: dropping it plus the tombstone is one atomic
+            // record write, matching the historical file-backend invariant.
+            record.material = None;
+            record.metadata.revoked = true;
+            record.metadata.revision = next_revision(record.metadata.revision)?;
+            self.write_record(&record)
+        } else {
+            // Backend-owned material: write the tombstone first (fail closed),
+            // then drop the backend copy. A crash between the two leaves a
+            // revoked record whose material can never resolve again.
+            record.material = None;
+            record.metadata.revoked = true;
+            record.metadata.revision = next_revision(record.metadata.revision)?;
+            self.write_record(&record)?;
+            backend.remove(reference)
+        }
     }
 }
 

@@ -475,3 +475,242 @@ pub(crate) fn worker_error() -> BoundaryError {
         None,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::transport::auth::CredentialStore as _;
+    use rmcp::transport::auth::StoredCredentials;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// In-memory `MaterialBackend` double standing in for the Keychain: tests
+    /// exercise exactly the backend-owned material path without touching the
+    /// real system keychain.
+    #[derive(Clone, Default)]
+    struct MemoryBackend {
+        items: Arc<Mutex<BTreeMap<CredentialRef, MaterialRecord>>>,
+    }
+    impl MaterialBackend for MemoryBackend {
+        fn name(&self) -> &'static str {
+            "memory"
+        }
+        fn put(
+            &self,
+            reference: CredentialRef,
+            record: &MaterialRecord,
+        ) -> Result<(), BoundaryError> {
+            self.items
+                .lock()
+                .map_err(|_| error("credential_io", "test backend lock failed"))?
+                .insert(reference, record.clone());
+            Ok(())
+        }
+        fn get(&self, reference: CredentialRef) -> Result<MaterialRecord, BoundaryError> {
+            self.items
+                .lock()
+                .map_err(|_| error("credential_io", "test backend lock failed"))?
+                .get(&reference)
+                .cloned()
+                .ok_or_else(|| error("credential_not_found", "Credential reference was not found"))
+        }
+        fn remove(&self, reference: CredentialRef) -> Result<(), BoundaryError> {
+            self.items
+                .lock()
+                .map_err(|_| error("credential_io", "test backend lock failed"))?
+                .remove(&reference);
+            Ok(())
+        }
+    }
+
+    fn memory_store() -> (tempfile::TempDir, CredentialStore, MemoryBackend) {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = MemoryBackend::default();
+        // `IndexDir::open` creates the private 0700 root; the tempdir itself is
+        // outside the private-storage contract.
+        let store = CredentialStore::open_with(
+            Box::new(backend.clone()),
+            &directory.path().join("credentials"),
+            Arc::new(SecretRegistry::default()),
+        )
+        .unwrap();
+        (directory, store, backend)
+    }
+
+    fn oauth(access: &str, refresh: &str) -> StoredCredentials {
+        StoredCredentials::new(
+            "fixture-client".into(),
+            Some(
+                serde_json::from_value(serde_json::json!({
+                    "access_token": access,
+                    "token_type": "Bearer",
+                    "refresh_token": refresh,
+                    "expires_in": 3600
+                }))
+                .unwrap(),
+            ),
+            vec!["read".into()],
+            Some(1),
+        )
+        .with_issuer(Some("https://issuer.invalid".into()))
+    }
+    fn access_token(credentials: &StoredCredentials) -> String {
+        serde_json::to_value(credentials.token_response.as_ref().unwrap()).unwrap()
+            ["access_token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    fn scope() -> CredentialScope {
+        CredentialScope::for_mcp(
+            "srv",
+            "https://example.invalid/mcp",
+            std::collections::BTreeSet::from(["read".into()]),
+        )
+        .unwrap()
+    }
+
+    /// G-04: a refresh through the SDK bridge must land in the owning backend
+    /// (not the file record) and every later resolve must see the new token.
+    #[tokio::test]
+    async fn backend_owned_oauth_refresh_writes_the_backend_and_resolves_the_new_token() {
+        let (_directory, store, backend) = memory_store();
+        let scope = scope();
+        let reference = store
+            .create(
+                scope.clone(),
+                CredentialValue::oauth(oauth("old-access", "old-refresh")),
+            )
+            .await
+            .unwrap();
+        let record_path = store
+            .protected_path()
+            .join(format!("{reference}.json"));
+        let raw = std::fs::read_to_string(&record_path).unwrap();
+        assert!(!raw.contains("old-access"));
+
+        let bridge = store.oauth(reference, scope.clone()).unwrap();
+        bridge
+            .save(oauth("new-access", "new-refresh"))
+            .await
+            .unwrap();
+
+        // The backend holds the new material; the file record holds neither old
+        // nor new plaintext.
+        let stored = backend.items.lock().unwrap().get(&reference).cloned().unwrap();
+        let MaterialRecord::OAuth { credentials } = stored else {
+            panic!("wrong material kind");
+        };
+        assert_eq!(access_token(&credentials), "new-access");
+        let raw = std::fs::read_to_string(&record_path).unwrap();
+        for value in ["old-access", "old-refresh", "new-access", "new-refresh"] {
+            assert!(!raw.contains(value), "plaintext {value} leaked into the record");
+        }
+
+        // resolve reads the backend, so it agrees with the refresh.
+        let resolved = store.resolve(reference, &scope).await.unwrap();
+        let CredentialValue::OAuth(credentials) = resolved.value else {
+            panic!("wrong kind");
+        };
+        assert_eq!(access_token(&credentials), "new-access");
+        assert_eq!(
+            access_token(&bridge.load().await.unwrap().unwrap()),
+            "new-access"
+        );
+
+        // A rejected refresh through the bridge clears the backend copy and
+        // tombstones the record, exactly like revoke.
+        bridge
+            .on_refresh_token_rejected(&oauth("new-access", "new-refresh"))
+            .await
+            .unwrap();
+        assert!(backend.items.lock().unwrap().is_empty());
+        assert_eq!(
+            store.resolve(reference, &scope).await.unwrap_err().0.code,
+            "credential_revoked"
+        );
+        assert!(bridge.load().await.unwrap().is_none());
+    }
+
+    /// G-04 upgrade path: a record left in the pre-fix split state (newest
+    /// token inline in the file record, backend copy missing) is migrated into
+    /// the owning backend on load instead of failing forever.
+    #[tokio::test]
+    async fn legacy_inline_oauth_material_is_migrated_into_the_owning_backend() {
+        let (_directory, store, backend) = memory_store();
+        let scope = scope();
+        let reference = store
+            .create(
+                scope.clone(),
+                CredentialValue::oauth(oauth("split-access", "split-refresh")),
+            )
+            .await
+            .unwrap();
+        // Reproduce the pre-fix state: backend copy gone, inline material left
+        // in the file record by the old save path.
+        backend.items.lock().unwrap().clear();
+        let record_path = store
+            .protected_path()
+            .join(format!("{reference}.json"));
+        let mut record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+        record["material"] = serde_json::json!({
+            "kind": "o_auth",
+            "credentials": serde_json::to_value(oauth("split-access", "split-refresh")).unwrap(),
+        });
+        std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&record_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let bridge = store.oauth(reference, scope.clone()).unwrap();
+        assert_eq!(
+            access_token(&bridge.load().await.unwrap().unwrap()),
+            "split-access"
+        );
+        // The inline copy moved into the backend and out of the record.
+        assert!(backend.items.lock().unwrap().contains_key(&reference));
+        let raw = std::fs::read_to_string(&record_path).unwrap();
+        assert!(!raw.contains("split-access"));
+        let resolved = store.resolve(reference, &scope).await.unwrap();
+        let CredentialValue::OAuth(credentials) = resolved.value else {
+            panic!("wrong kind");
+        };
+        assert_eq!(access_token(&credentials), "split-access");
+    }
+
+    /// An active record whose material is missing everywhere (crash between
+    /// metadata and backend writes) reports "no stored credentials" and the
+    /// next save binds fresh credentials to the same reference.
+    #[tokio::test]
+    async fn missing_material_reports_none_and_the_next_save_binds() {
+        let (_directory, store, backend) = memory_store();
+        let scope = scope();
+        let reference = store
+            .create(
+                scope.clone(),
+                CredentialValue::oauth(oauth("lost-access", "lost-refresh")),
+            )
+            .await
+            .unwrap();
+        backend.items.lock().unwrap().clear();
+
+        let bridge = store.oauth(reference, scope.clone()).unwrap();
+        assert!(bridge.load().await.unwrap().is_none());
+        bridge
+            .save(oauth("bound-access", "bound-refresh"))
+            .await
+            .unwrap();
+        assert_eq!(
+            access_token(&bridge.load().await.unwrap().unwrap()),
+            "bound-access"
+        );
+        let resolved = store.resolve(reference, &scope).await.unwrap();
+        let CredentialValue::OAuth(credentials) = resolved.value else {
+            panic!("wrong kind");
+        };
+        assert_eq!(access_token(&credentials), "bound-access");
+    }
+}
