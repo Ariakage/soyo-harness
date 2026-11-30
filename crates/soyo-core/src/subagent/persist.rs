@@ -105,6 +105,28 @@ pub struct PersistentSubagentJob {
 }
 
 impl PersistentSubagentJob {
+    /// Fold one finished attempt's outputs into the currently stored job.
+    ///
+    /// Attempt outputs (summary, manifest, traces, usage counters) come from
+    /// the attempt. Spawn-time identity and the policy snapshot stay as
+    /// stored, and operator-visible state — merge receipts, `merged`,
+    /// `discarded` — is never taken from the attempt snapshot: an operator
+    /// merge or discard that lands while the worker runs must survive the
+    /// late finish instead of being rolled back (`G-13`).
+    pub fn absorb_attempt(mut stored: Self, attempt: Self) -> Self {
+        stored.summary = attempt.summary;
+        stored.changed_files = attempt.changed_files;
+        stored.conflicts = attempt.conflicts;
+        stored.step_traces = attempt.step_traces;
+        stored.usage = attempt.usage;
+        stored.execution_requests = attempt.execution_requests;
+        stored.tool_calls = attempt.tool_calls;
+        if stored.policy_snapshot.is_none() {
+            stored.policy_snapshot = attempt.policy_snapshot;
+        }
+        stored
+    }
+
     /// Reject malformed durable state before it is written or trusted.
     pub fn validate(&self) -> Result<(), BoundaryError> {
         if !valid_label(&self.label)

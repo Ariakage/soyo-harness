@@ -1453,3 +1453,70 @@ async fn current_dispatch_returns_the_latest_attempt() {
         Some((1, run_id, DispatchState::Intent))
     );
 }
+
+#[tokio::test]
+async fn finish_subagent_attempt_preserves_a_concurrent_operator_discard() {
+    // `G-13`: the worker finishes with the job snapshot it took when the
+    // attempt started. An operator discard that landed in between must survive
+    // that late finish — the attempt payload may only carry attempt outputs.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("workspace")).unwrap();
+    let workspace = fs::canonicalize(root.path().join("workspace")).unwrap();
+    let store = TaskStore::open(&root.path().join("data"), vec![]).unwrap();
+    let task = store
+        .create(subagent_record(workspace.clone()))
+        .await
+        .unwrap();
+    let lease = store
+        .acquire_lease(task.id, "worker".into(), 1_000, Some(60_000))
+        .await
+        .unwrap();
+    let run_id = RunId::new();
+    let dispatch = store
+        .begin_attempt(&lease, run_id, 1_500, "2026-11-24T03:00:00Z".into())
+        .await
+        .unwrap();
+    store.mark_running(&dispatch, &lease, 1_600).await.unwrap();
+    let attempt_snapshot = task.subagent.clone().unwrap();
+
+    // Operator discards the workspace while the worker is still running.
+    let mut operator = store.load(task.id).await.unwrap();
+    {
+        let job = operator.subagent.as_mut().unwrap();
+        job.discarded = true;
+        job.merged = true;
+        job.merge_receipts.push(crate::subagent::SubagentMergeReceipt {
+            path: "kept.txt".into(),
+            operation: "created".into(),
+            pre_parent_sha256: None,
+            post_parent_sha256: Some("c".repeat(64)),
+        });
+    }
+    operator.updated_at = "2026-11-24T03:00:30Z".into();
+    let revision = operator.revision;
+    store.save(operator, revision).await.unwrap();
+
+    let mut finished = attempt_snapshot;
+    finished.summary = Some("child completed anyway".into());
+    finished.execution_requests = 3;
+    finished.tool_calls = 5;
+    let task = store
+        .finish_subagent_attempt(
+            &lease,
+            &dispatch,
+            summary(run_id, "2026-11-24T03:01:00Z"),
+            &metrics(),
+            finished,
+            "2026-11-24T03:01:00Z".into(),
+        )
+        .await
+        .unwrap();
+    let stored = task.subagent.as_ref().unwrap();
+    assert!(stored.discarded, "operator discard must not be rolled back");
+    assert!(stored.merged);
+    assert_eq!(stored.merge_receipts.len(), 1);
+    // Attempt outputs still land.
+    assert_eq!(stored.summary.as_deref(), Some("child completed anyway"));
+    assert_eq!(stored.execution_requests, 3);
+    assert_eq!(stored.tool_calls, 5);
+}

@@ -1000,7 +1000,15 @@ impl TaskStore {
                             "Task is not a persistent subagent job",
                         ));
                     }
-                    record.subagent = Some(*job);
+                    // The attempt payload is the job as it looked when the
+                    // attempt started. Fold its outputs into the current record
+                    // instead of overwriting, so an operator merge or discard
+                    // that landed while the worker ran is not rolled back
+                    // (`G-13`).
+                    record.subagent = Some(match record.subagent.take() {
+                        Some(stored) => PersistentSubagentJob::absorb_attempt(stored, *job),
+                        None => *job,
+                    });
                 }
                 AttemptPayload::Remote(remote) => {
                     if record.run_kind != TaskRunKind::Task {
