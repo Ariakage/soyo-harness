@@ -1,7 +1,7 @@
 mod support;
 use soyo_core::{
     contract::{PermissionMode, WorkMode},
-    permissions::{Decision, Operation, PermissionConfig, Policy},
+    permissions::{Decision, Operation, PermissionConfig, Policy, PolicyDecision},
     tools::exec::ExecPlan,
 };
 use std::{path::Path, time::Duration};
@@ -649,6 +649,157 @@ fn project_control_paths_are_denied_independent_of_host_registration()
             "{target}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn project_control_ancestors_stay_per_operation_targets_but_never_merge_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `A-12`: the per-operation guard refuses only targets *inside* the
+    // control directories; ancestors (the workspace root, `.soyo`/`.saya`,
+    // a parent directory listed in `additional_roots`) must remain usable
+    // for reads and searches. Merging into any ancestor is still refused,
+    // because the merge would create or overwrite the control directory
+    // wholesale.
+    let parent = support::temp_workspace()?;
+    let workspace = parent.path().join("workspace");
+    std::fs::create_dir_all(workspace.join(".soyo/local"))?;
+    std::fs::create_dir_all(workspace.join(".saya"))?;
+    let text = format!("additional_roots=[\"{}\"]\n", parent.path().display());
+    let policy = Policy::new(&workspace, PermissionConfig::from_toml(&text)?)?;
+    for (tool, target) in [
+        ("list_dir", Path::new(".")),
+        ("find_files", Path::new(".")),
+        ("search_text", Path::new(".")),
+        ("list_dir", Path::new(".soyo")),
+        ("find_files", Path::new(".soyo")),
+        ("search_text", Path::new(".soyo")),
+        ("list_dir", Path::new(".saya")),
+        ("find_files", Path::new(".saya")),
+        ("search_text", Path::new(".saya")),
+        ("list_dir", Path::new(parent.path())),
+        ("find_files", Path::new(parent.path())),
+        ("search_text", Path::new(parent.path())),
+    ] {
+        let operation = Operation::file(&workspace, tool, target)?;
+        let result = policy.evaluate(WorkMode::Work, PermissionMode::Auto, &operation);
+        assert_ne!(
+            result.decision,
+            Decision::Deny,
+            "{tool} on ancestor {} must stay a per-operation target: {}",
+            target.display(),
+            result.reason
+        );
+    }
+    // Merging into any of those ancestors would create or overwrite the
+    // control directory wholesale, so the merge surface keeps refusing them.
+    let workspace_canon = workspace.canonicalize()?;
+    let sibling = parent.path().join("sibling");
+    std::fs::create_dir_all(&sibling)?;
+    for merge_target in [
+        workspace_canon.clone(),
+        workspace_canon.join(".soyo"),
+        parent.path().canonicalize()?,
+    ] {
+        let merge = Operation::subagent_merge(
+            vec![merge_target.clone()],
+            "test-binding".into(),
+            serde_json::json!({}),
+        )?;
+        assert_eq!(
+            policy.evaluate(WorkMode::Work, PermissionMode::Bypass, &merge),
+            PolicyDecision {
+                decision: Decision::Deny,
+                reason: "host_managed_resource"
+            },
+            "merge into ancestor {} must stay refused",
+            merge_target.display()
+        );
+        // A non-ancestor sibling inside the additional root keeps merging
+        // fine, so the ancestor rule is not over-broad.
+        let sibling_merge = Operation::subagent_merge(
+            vec![sibling.canonicalize()?],
+            "test-binding".into(),
+            serde_json::json!({}),
+        )?;
+        assert_ne!(
+            policy
+                .evaluate(WorkMode::Work, PermissionMode::Bypass, &sibling_merge)
+                .decision,
+            Decision::Deny,
+            "merge into the non-ancestor sibling must stay allowed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn project_control_guard_folds_case_for_control_segment_variants()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `A-12`: on the default case-insensitive volumes a casing variant of a
+    // control segment is the live control directory, and a variant whose
+    // tail does not exist yet keeps the requested casing past canonicalization
+    // — the guard itself must fold the comparison either way.
+    let root = support::temp_workspace()?;
+    let policy = empty(root.path())?;
+    std::fs::create_dir_all(root.path().join(".soyo"))?;
+    std::fs::create_dir_all(root.path().join(".saya"))?;
+    // Not-yet-existing variants: only the segment parent exists, so the
+    // operation keeps the requested casing and the fold is what denies it.
+    for target in [".soyo/LOCAL", ".saya/Local"] {
+        let operation = Operation::file(root.path(), "write_file", Path::new(target))?;
+        assert_eq!(
+            policy.evaluate(WorkMode::Work, PermissionMode::Auto, &operation),
+            PolicyDecision {
+                decision: Decision::Deny,
+                reason: "host_managed_resource"
+            },
+            "casing variant {target} must fold onto the control segment"
+        );
+    }
+    // A variant directory created under its own casing is the control
+    // directory on case-insensitive volumes, and a deliberate lookalike on
+    // case-sensitive ones — both stay refused.
+    std::fs::create_dir_all(root.path().join(".soyo/LOCAL"))?;
+    for target in [".soyo/LOCAL", ".soyo/LOCAL/notes.md"] {
+        let operation = Operation::file(root.path(), "write_file", Path::new(target))?;
+        assert_eq!(
+            policy.evaluate(WorkMode::Work, PermissionMode::Auto, &operation),
+            PolicyDecision {
+                decision: Decision::Deny,
+                reason: "host_managed_resource"
+            },
+            "existing variant {target} must stay refused"
+        );
+    }
+    // The fold is equality, not a prefix match: neighboring names that merely
+    // share a prefix with a control segment stay ordinary targets.
+    for target in [".soyo/LOCALIZATION/notes.md", ".soyo/locate/notes.md"] {
+        std::fs::create_dir_all(root.path().join(target).parent().ok_or("parent")?)?;
+        let operation = Operation::file(root.path(), "write_file", Path::new(target))?;
+        assert_ne!(
+            policy
+                .evaluate(WorkMode::Work, PermissionMode::Auto, &operation)
+                .decision,
+            Decision::Deny,
+            "neighbor {target} must stay an ordinary target"
+        );
+    }
+    // Merge targets fold the same way.
+    let control_variant = root.path().canonicalize()?.join(".soyo/LOCAL");
+    let merge = Operation::subagent_merge(
+        vec![control_variant],
+        "test-binding".into(),
+        serde_json::json!({}),
+    )?;
+    assert_eq!(
+        policy.evaluate(WorkMode::Work, PermissionMode::Bypass, &merge),
+        PolicyDecision {
+            decision: Decision::Deny,
+            reason: "host_managed_resource"
+        },
+        "merge into a casing variant must stay refused"
+    );
     Ok(())
 }
 

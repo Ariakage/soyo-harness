@@ -71,10 +71,60 @@ pub(crate) fn has_exec_environment_override(arguments: &serde_json::Value) -> bo
 /// the product contract, so the guard is unconditional.
 pub(crate) const PROJECT_CONTROL_SEGMENTS: [&str; 2] = [".soyo/local", ".saya/local"];
 
+/// Component-wise `path.starts_with(root)` with ASCII case folded.
+///
+/// The product's primary platforms ship case-insensitive volumes (macOS
+/// default APFS), and a control root may not exist on disk yet, so upstream
+/// canonicalization cannot be relied on to normalize a `.soyo/LOCAL` variant
+/// before the guard sees it — folding is what keeps a casing variant from
+/// being created as (or resolved onto) the live control directory. On
+/// case-sensitive volumes it over-blocks only names that differ from a
+/// reserved segment solely in case, which the namespace reservation already
+/// covers; non-UTF-8 components fall back to byte comparison.
+fn covers_folding_case(root: &Path, path: &Path) -> bool {
+    let mut root_components = root.components();
+    let mut path_components = path.components();
+    loop {
+        match (root_components.next(), path_components.next()) {
+            (Some(root_component), Some(path_component)) => {
+                let left = root_component.as_os_str();
+                let right = path_component.as_os_str();
+                let equal = match (left.to_str(), right.to_str()) {
+                    (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                    _ => left == right,
+                };
+                if !equal {
+                    return false;
+                }
+            }
+            // `root` exhausted: every root component matched, so `path` is
+            // equal to or inside `root`.
+            (None, _) => return true,
+            // `path` shorter than `root`: an ancestor, not covered.
+            (Some(_), None) => return false,
+        }
+    }
+}
+
+/// True when `path` lies inside (or equals) one of the workspace's
+/// project-control roots. Per-operation targets there hold host-managed
+/// project state and are denied in every permission mode.
+pub(crate) fn is_inside_workspace_project_control_path(workspace: &Path, path: &Path) -> bool {
+    PROJECT_CONTROL_SEGMENTS
+        .iter()
+        .any(|segment| covers_folding_case(&workspace.join(segment), path))
+}
+
+/// The merge-surface guard: a merge target is refused when it lies inside a
+/// control root *or contains one* — the workspace itself, its `.soyo`/`.saya`
+/// children, or a parent directory listed in `additional_roots` — because a
+/// merge into any of those can create or overwrite the control directory
+/// wholesale. Ancestors stay legitimate ordinary per-operation targets; the
+/// ancestor rule lives here only.
 pub(crate) fn is_workspace_project_control_path(workspace: &Path, path: &Path) -> bool {
     PROJECT_CONTROL_SEGMENTS.iter().any(|segment| {
         let root = workspace.join(segment);
-        path.starts_with(&root) || root.starts_with(path)
+        covers_folding_case(&root, path) || covers_folding_case(path, &root)
     })
 }
 
@@ -1278,13 +1328,13 @@ impl Policy {
             if is_repository_control_path(path) {
                 return decision(Decision::Deny, "repository_control_data");
             }
-            // Deny paths inside the project-control directories. The
-            // workspace root itself is a legitimate target for reads and
-            // searches even though it is an ancestor of those directories;
-            // only merge targets are judged by the ancestor rule below.
-            if path != self.workspace.as_path()
-                && is_workspace_project_control_path(&self.workspace, path)
-            {
+            // Deny targets inside the project-control directories. Their
+            // ancestors (the workspace root, `.soyo`/`.saya`, a parent
+            // directory inside `additional_roots`) stay ordinary
+            // per-operation targets — reads and searches must not be
+            // over-refused; the ancestor rule lives on the merge surface
+            // alone.
+            if is_inside_workspace_project_control_path(&self.workspace, path) {
                 return decision(Decision::Deny, "host_managed_resource");
             }
             match self.host_protected.read() {
