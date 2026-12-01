@@ -308,6 +308,7 @@ fn web_settings(origin: &str) -> WebSettings {
         || origin == "http://localhost";
     WebSettings {
         enabled: true,
+        open: false,
         allowed_origins: vec![origin.into()],
         localhost_development_origin: loopback.then(|| origin.into()),
         max_redirects: 5,
