@@ -43,7 +43,7 @@ desktop/
 
 - **严格 CSP 与禁远程 URL**：`tauri.conf.json` 配置严格 `app.security.csp`，禁止加载外部脚本或连接远程页面，窗口只加载本地打包资源，不开放 Tauri `fs` 或 `assetProtocol` scope。
 - **凭据脱敏与前端零落盘**：凭据仅通过 `soyo-core` 的 `FileCredentialStore`、`SecretRegistry` 与受保护的 `<state_dir>/secrets/env` 管理；禁用 Tauri keyring 插件，禁止 `sessionStorage`、`indexedDB` 或将凭据写入 `localStorage`（按 D-076，`localStorage` 仅限缓存无敏感性的 `"soyo.theme"` 首帧主题以消除闪烁，由 `desktop/public/theme-init.js` 与 `test_desktop_packaging.py` 强制校验）。前端凭据页面只接收脱敏后的 `CredentialMetadata`。
-- **自定义附件预览协议（`soyo-attachment://`）**：通过 `tauri::Builder::register_uri_scheme_protocol` 注册 `soyo-attachment`（兼容 `saya-attachment`），仅允许读取当前活动会话已登记的草稿或已验证归属当前会话的 `OutputStore` 对象，校验规范路径、禁符号链接与路径穿越，并附加 `X-Content-Type-Options: nosniff` 与 `Cache-Control: private, no-store`。
+- **自定义附件预览协议（`soyo-attachment://`）**：通过 `tauri::Builder::register_asynchronous_uri_scheme_protocol` 注册 `soyo-attachment`（兼容 `saya-attachment`），仅允许读取当前活动会话已登记的草稿或已验证归属当前会话的 `OutputStore` 对象，校验规范路径、禁符号链接与路径穿越，并附加 `X-Content-Type-Options: nosniff` 与 `Cache-Control: private, no-store`；helper IPC 在异步任务中完成后由 responder 回写，不在 webview 协议回调线程上 `block_on`。
 - **流式 Markdown 与语义配色**：前端采用 Streamdown + Shiki（深浅双主题）+ mermaid.js（`dark`/`default`）实时跟随主题切换；四工作模式颜色与 `soyo-tui` 共用 Dark 表（WORK `#6aaefc`、CODE `#86cfa0`、PLAN `#bea3f5`、BUILD `#efb25e`，对应 Soyo Light 为 `#235fbb` / `#2a6e45` / `#6d45c2` / `#88580b`）；权限显示区分 `Auto`（中性 `--text-secondary`）、`Manual approval`（信息蓝 + `Hand` 图标）与常驻危险红标识 `Bypass permissions`（`--danger` + `ShieldAlert`）。
 
 ## 打包、签名与自动更新
