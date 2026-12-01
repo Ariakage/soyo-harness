@@ -271,6 +271,7 @@ pub(crate) fn model(
             .search_source(soyo_core::web::native_search_supported(
                 p.protocol,
                 p.anthropic_official_provider,
+                &p.base_url,
             )),
         Some(soyo_core::web::WebSearchSource::Native)
     );
@@ -698,6 +699,7 @@ pub fn build_runtime_with_health(
         let native_supported = soyo_core::web::native_search_supported(
             selected.protocol,
             selected.anthropic_official_provider,
+            &selected.base_url,
         ) && launch.permissions != PermissionMode::Manual;
         runtime = runtime.with_web_native(config.web.clone(), native_supported)?;
     }

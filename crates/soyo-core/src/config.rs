@@ -232,6 +232,25 @@ fn default_version() -> String {
     "2026-10-21".into()
 }
 
+/// Whether the profile points at the official OpenAI Responses API, which
+/// implements the builtin `web_search` tool. Self-hosted gateways and
+/// compatible third-party endpoints usually reject that tool with a 4xx, so
+/// only the official origin is builtin-capable by default. A profile may opt
+/// in explicitly by overriding its `base_url` and confirming compatibility
+/// through `[web.search].mode = "native"`, which declares the builtin tool
+/// without this origin check.
+pub fn openai_official_base_url(base_url: &str) -> bool {
+    let Ok(url) = Url::parse(base_url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.openai.com"))
+        && matches!(url.port_or_known_default(), Some(443))
+        && url.path().trim_end_matches('/') == "/v1"
+}
+
 /// Provider settings contain reference names, never API key values.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(try_from = "RawProfile")]

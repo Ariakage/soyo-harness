@@ -285,15 +285,20 @@ impl WebSettings {
 /// Whether the provider executes a native web search tool for this profile.
 /// Anthropic requires the explicit official-provider flag so DeepSeek and
 /// other Anthropic-compatible endpoints are never offered a server tool they
-/// do not implement. OpenAI Responses compatible gateways that reject the
-/// builtin tool select `mode = "endpoint"` explicitly.
+/// do not implement. OpenAI Responses follows the same rule: only the
+/// official `https://api.openai.com/v1` base URL is builtin-capable by
+/// default; a custom base URL never receives the builtin `web_search`
+/// declaration (compatible gateways that truly implement it can still opt in
+/// with `mode = "native"`, which bypasses the origin gate by explicit user
+/// choice).
 pub fn native_search_supported(
     protocol: crate::config::Protocol,
     anthropic_official_provider: bool,
+    base_url: &str,
 ) -> bool {
     match protocol {
         crate::config::Protocol::AnthropicMessages => anthropic_official_provider,
-        crate::config::Protocol::Responses => true,
+        crate::config::Protocol::Responses => crate::config::openai_official_base_url(base_url),
         crate::config::Protocol::ChatCompletions => false,
     }
 }
@@ -1489,10 +1494,41 @@ mod tests {
     #[test]
     fn native_search_support_is_protocol_specific() {
         use crate::config::Protocol;
-        assert!(native_search_supported(Protocol::Responses, false));
-        assert!(!native_search_supported(Protocol::ChatCompletions, true));
-        assert!(native_search_supported(Protocol::AnthropicMessages, true));
-        assert!(!native_search_supported(Protocol::AnthropicMessages, false));
+        let official = "https://api.openai.com/v1";
+        assert!(native_search_supported(
+            Protocol::Responses,
+            false,
+            official
+        ));
+        // A custom base URL never receives the builtin `web_search`
+        // declaration by default, even on a capable protocol.
+        for custom in [
+            "https://gateway.example.com/v1",
+            "http://127.0.0.1:8080/v1",
+            "https://api.openai.com:8443/v1",
+            "https://api.openai.com/v2",
+            "not a url",
+        ] {
+            assert!(
+                !native_search_supported(Protocol::Responses, false, custom),
+                "custom base URL {custom} must not be builtin-capable"
+            );
+        }
+        assert!(!native_search_supported(
+            Protocol::ChatCompletions,
+            true,
+            official
+        ));
+        assert!(native_search_supported(
+            Protocol::AnthropicMessages,
+            true,
+            "https://api.anthropic.com"
+        ));
+        assert!(!native_search_supported(
+            Protocol::AnthropicMessages,
+            false,
+            "https://api.anthropic.com"
+        ));
     }
 
     #[test]
