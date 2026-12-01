@@ -55,10 +55,10 @@ export function formatTokenCount(tokens: number | null | undefined): string {
     return "0";
   }
   if (tokens >= 1_000_000_000) {
-    return `${(tokens / 1_000_000_000).toFixed(1)}B`;
+    return `${(tokens / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
   }
   if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1)}M`;
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   }
   if (tokens >= 1000) {
     return `${(tokens / 1000).toFixed(1)}k`;
