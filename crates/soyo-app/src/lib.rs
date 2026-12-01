@@ -208,6 +208,7 @@ pub(crate) fn model(
             }
             let scope = soyo_core::credentials::CredentialScope::for_mcp(
                 server_id.clone(),
+                &p.base_url,
                 Default::default(),
             )?;
             let registry = Arc::new(soyo_core::credentials::SecretRegistry::default());
