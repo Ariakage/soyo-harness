@@ -326,7 +326,7 @@ fn runtime_dir_check(config: &Config) -> Option<DoctorCheck> {
     if !path.is_absolute() {
         return Some(DoctorCheck {
             id: "runtime_dir".into(),
-            category: "sandbox".into(),
+            category: "sandbox",
             status: CheckStatus::Warn,
             summary: format!(
                 "{name} is relative and is rejected at runtime; sandbox scratch \
@@ -345,11 +345,11 @@ fn runtime_dir_check(config: &Config) -> Option<DoctorCheck> {
         config.cache_dir.clone(),
     ]
     .into_iter()
-    .find(|root| normalized.starts_with(&config::canonicalize_deepest(root)));
+    .find(|root| normalized.starts_with(config::canonicalize_deepest(root)));
     match hit {
         Some(protected) => Some(DoctorCheck {
             id: "runtime_dir".into(),
-            category: "sandbox".into(),
+            category: "sandbox",
             status: CheckStatus::Warn,
             summary: format!(
                 "{name} at {} lies inside the protected {} and is rejected at \
@@ -364,7 +364,7 @@ fn runtime_dir_check(config: &Config) -> Option<DoctorCheck> {
         }),
         None => Some(DoctorCheck {
             id: "runtime_dir".into(),
-            category: "sandbox".into(),
+            category: "sandbox",
             status: CheckStatus::Ok,
             summary: format!(
                 "{name} at {} is absolute and outside the host-protected \
