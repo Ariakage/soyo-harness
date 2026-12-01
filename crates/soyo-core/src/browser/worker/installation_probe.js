@@ -61,7 +61,7 @@ function installation(root, checkpoint) {
   const descriptor = directoryAt(root);
   const device = statFd(descriptor).dev;
   const hash = createHash("sha256");
-  hash.update("soyo-browser-installation-v2\0");
+  hash.update("saya-browser-installation-v2\0");
   const members = new Map();
   let entries = 0;
   let bytes = 0;
