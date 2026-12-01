@@ -438,8 +438,7 @@ pub async fn fork_at(
 /// every run the moment history media is attached. Prefixes that reference
 /// media are refused up front instead of producing a session that cannot run;
 /// re-binding media ownership across sessions remains a future increment.
-const FORK_PREFIX_MEDIA_ERR: &str =
-    "fork prefix contains media snapshots owned by the source session; a fork \
+const FORK_PREFIX_MEDIA_ERR: &str = "fork prefix contains media snapshots owned by the source session; a fork \
      cannot re-bind them yet, so every run in it would fail";
 
 /// Create a forked session from history the caller already loaded while
@@ -458,9 +457,7 @@ pub async fn fork_from(
             // Exactly what makes later runs fail: user text with durable
             // media markers, or a tool result whose host-written reference
             // list is non-empty (any entry fails the load, valid or not).
-            HistoryItem::UserText(text)
-                if !soyo_core::media::text_references(text).is_empty() =>
-            {
+            HistoryItem::UserText(text) if !soyo_core::media::text_references(text).is_empty() => {
                 return Err(FORK_PREFIX_MEDIA_ERR.into());
             }
             HistoryItem::ToolResult { result, .. } if !result.media_refs.is_empty() => {

@@ -19,9 +19,9 @@ use soyo_core::{
     },
     config::{self, Config, Environment, Output, Overrides},
     contract::{
-        ApprovalRequest, BoundaryError, ErrorInfo, Event, EventPayload, HistoryItem,
-        ModelPurpose, PermissionMode, Persistence, RunId, RunResult, RunStatus, SCHEMA_VERSION,
-        Session, SessionId, Usage, WorkMode,
+        ApprovalRequest, BoundaryError, ErrorInfo, Event, EventPayload, HistoryItem, ModelPurpose,
+        PermissionMode, Persistence, RunId, RunResult, RunStatus, SCHEMA_VERSION, Session,
+        SessionId, Usage, WorkMode,
     },
     credentials::SecretRegistry,
     execution::BackendKind,
