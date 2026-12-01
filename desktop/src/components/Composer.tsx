@@ -71,7 +71,9 @@ export interface ComposerProps {
   contextEstimated?: boolean;
   stagedAttachments?: StagedAttachmentDto[];
   forcePopover?: "attach" | "commands" | "effort" | "model" | null;
-  draftSeed?: { text: string; nonce: number } | null;
+  /** Optional label attached to a seeded draft: the edited message carried
+   * attachments that the rewind fork cannot re-stage. */
+  draftSeed?: { text: string; nonce: number; attachmentsDropped?: boolean } | null;
   onSubmit: (prompt: string) => Promise<boolean>;
   onCancel: () => Promise<void>;
   onCompact: () => Promise<boolean>;
@@ -186,6 +188,9 @@ export function Composer({
   const [mentionItems, setMentionItems] = useState<MentionItem[] | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dragOver, setDragOver] = useState(false);
+  // Shown while the seeded draft came from an edited message whose
+  // attachments could not be carried into the fork; cleared on submit.
+  const [droppedAttachmentHint, setDroppedAttachmentHint] = useState(false);
 
   useEffect(() => {
     setActivePopover(forcePopover);
@@ -289,6 +294,7 @@ export function Composer({
   useEffect(() => {
     if (!draftSeed) return;
     setDraft(draftSeed.text);
+    setDroppedAttachmentHint(draftSeed.attachmentsDropped === true);
     // The seed may be the store-backed `restoredDraft` (a failed first
     // submission that must survive the home→conversation remount); consume
     // it so it cannot re-seed a later composer.
@@ -484,6 +490,7 @@ export function Composer({
     // store-backed `restoredDraft` seed, which survives the remount.
     const submitted = trimmed;
     setDraft("");
+    setDroppedAttachmentHint(false);
     setActivePopover(null);
     try {
       const ok = await onSubmit(submitted);
@@ -944,6 +951,16 @@ export function Composer({
           items={stagedAttachments}
           onRemove={(id) => onRemoveAttachment?.(id)}
         />
+
+        {droppedAttachmentHint && (
+          <div
+            data-testid="composer-dropped-attachment-hint"
+            className="soyo-panel-enter mb-2 flex items-center gap-1.5 text-[11px] text-[var(--text-tertiary)]"
+          >
+            <Paperclip className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            <span>{t.composer.editAttachmentHint}</span>
+          </div>
+        )}
 
         {attachInputOpen && (
           <div className="soyo-panel-enter mb-2.5 flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-app)] p-2 text-xs">

@@ -68,6 +68,10 @@ export interface DesktopMessage {
   toolReviewNote?: string;
   toolError?: ErrorInfoDto | null;
   mediaRefs: string[];
+  /** True when this user turn was submitted with attachments (live) or the
+   * restored message carried media refs. The rewind edit cannot re-stage
+   * them, so the composer hints that attachments are not carried over. */
+  hadAttachments?: boolean;
 }
 
 export interface AppState {
@@ -132,8 +136,11 @@ export interface AppState {
   recentWorkspaces: string[];
   /** One-shot composer seed for text that must survive the home→conversation
    * remount — e.g. a first submission that failed before creating the
-   * session. Consumed (cleared) as soon as a composer adopts it. */
-  restoredDraft: { text: string; nonce: number } | null;
+   * session, or the text of a message being edited after a rewind fork.
+   * Consumed (cleared) as soon as a composer adopts it. */
+  restoredDraft:
+    | { text: string; nonce: number; attachmentsDropped?: boolean }
+    | null;
 
   initApp: () => Promise<void>;
   reconnectHelper: () => Promise<void>;
@@ -187,7 +194,7 @@ export interface AppState {
   applySystemThemeChange: () => void;
   clearError: () => void;
   clearRunError: () => void;
-  setRestoredDraft: (text: string) => void;
+  setRestoredDraft: (text: string, attachmentsDropped?: boolean) => void;
   clearRestoredDraft: () => void;
   handleStreamEnvelope: (envelope: DesktopStreamEnvelope_Deserialize) => void;
 }
@@ -328,6 +335,8 @@ function fromRestoredMessage(msg: RestoredMessageDto_Serialize): DesktopMessage 
     toolState:
       msg.tool_ok === true ? "ok" : msg.tool_ok === false ? "error" : undefined,
     mediaRefs: msg.media_refs,
+    hadAttachments:
+      msg.role === "user" ? msg.media_refs.length > 0 : undefined,
   };
 }
 
@@ -1105,6 +1114,7 @@ export const useAppStore = create<AppState>((set, get) => {
         streaming: false,
         truncated: false,
         mediaRefs: [],
+        hadAttachments: mergedAttachments.length > 0,
       };
       set((state) => ({
         error: null,
@@ -1576,8 +1586,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
     clearRunError: () => set({ runError: null }),
 
-    setRestoredDraft: (text) =>
-      set({ restoredDraft: { text, nonce: Date.now() } }),
+    setRestoredDraft: (text, attachmentsDropped) =>
+      set({
+        restoredDraft: attachmentsDropped
+          ? { text, nonce: Date.now(), attachmentsDropped }
+          : { text, nonce: Date.now() },
+      }),
 
     clearRestoredDraft: () => set({ restoredDraft: null }),
 

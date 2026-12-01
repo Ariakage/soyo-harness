@@ -109,6 +109,7 @@ export interface UiMessages {
     copied: string;
     retryPrompt: string;
     editMessage: string;
+    editMessageMediaBlocked: string;
     copyMessage: string;
     exportShare: string;
     branchUnsupported: string;
@@ -160,6 +161,7 @@ export interface UiMessages {
     steer: string;
     queue: string;
     queuedPrompt: string;
+    editAttachmentHint: string;
     compactionQueued: string;
     mentionHeader: string;
     mentionEmpty: string;
@@ -919,6 +921,8 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       copied: "Copied",
       retryPrompt: "Retry prompt",
       editMessage: "Edit message — forks the conversation to just before it",
+      editMessageMediaBlocked:
+        "Edit message — unavailable while earlier turns carry attachments or media",
       copyMessage: "Copy message",
       collapseActivity: "Collapse working activity",
       activityCollapsed: (thoughts, tools) =>
@@ -972,6 +976,8 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       steer: "Steer",
       queue: "Queue",
       queuedPrompt: "queued",
+      editAttachmentHint:
+        "Attachments from the original message are not carried over — re-attach them if needed.",
       compactionQueued: "compact queued",
       mentionHeader: "Reference a skill, plugin, or MCP server",
       mentionEmpty: "No matches",
@@ -1771,6 +1777,8 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       copied: "已复制",
       retryPrompt: "重试提示词",
       editMessage: "编辑消息——对话将分叉回退到此消息之前",
+      editMessageMediaBlocked:
+        "编辑消息——更早的对话包含附件或媒体，暂无法分叉",
       copyMessage: "复制消息",
       collapseActivity: "一键收起思考与工具调用",
       activityCollapsed: (thoughts, tools) =>
@@ -1823,6 +1831,7 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       steer: "引导",
       queue: "排队",
       queuedPrompt: "已排队",
+      editAttachmentHint: "原消息的附件不会自动恢复——如有需要请重新添加。",
       compactionQueued: "压缩已排队",
       mentionHeader: "引用 Skill、插件或 MCP 服务器",
       mentionEmpty: "无匹配项",
@@ -2608,6 +2617,8 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       copied: "已複製",
       retryPrompt: "重試提示詞",
       editMessage: "編輯訊息——對話將分叉回退至此訊息之前",
+      editMessageMediaBlocked:
+        "編輯訊息——較早的對話包含附件或媒體，暫無法分叉",
       copyMessage: "複製訊息",
       collapseActivity: "一鍵收起思考與工具呼叫",
       activityCollapsed: (thoughts, tools) =>
@@ -2660,6 +2671,7 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       steer: "引導",
       queue: "排程",
       queuedPrompt: "已排程",
+      editAttachmentHint: "原訊息的附件不會自動帶回——如有需要請重新附加。",
       compactionQueued: "壓縮已排程",
       mentionHeader: "引用 Skill、外掛或 MCP 伺服器",
       mentionEmpty: "無符合項目",
