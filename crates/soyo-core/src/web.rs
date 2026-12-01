@@ -1,10 +1,13 @@
 //! Host-controlled web reading.
 //!
-//! Every request is normalized and authorized per hop against an explicit
-//! origin allowlist. DNS answers are checked in full and the connection is
-//! pinned to one checked address. System proxies and automatic redirects are
-//! disabled. Response bytes, content type, decoding, time and cancellation are
-//! bounded. All returned page content is marked as untrusted web data.
+//! Every request is normalized and authorized per hop against the configured
+//! origin policy: closed mode accepts only the explicitly allowed origins,
+//! while open mode (`[web] open = true`) accepts any public HTTP(S) origin.
+//! Both modes keep the full DNS and private-address checks and pin the
+//! connection to one checked address. System proxies and automatic redirects
+//! are disabled. Response bytes, content type, decoding, time and
+//! cancellation are bounded. All returned page content is marked as
+//! untrusted web data.
 use crate::{
     boundary::{Cancellation, Operation, Tool, ToolContext, ToolDefinition},
     contract::{BoundaryError, ErrorInfo, ToolCall, ToolResult},
@@ -103,9 +106,9 @@ impl WebSearchSettings {
     }
 }
 
-/// Default-disabled web reading settings. Enabling requires at least one
-/// exact HTTP(S) origin. A loopback origin is accepted only when it is also
-/// named explicitly for development.
+/// Default-disabled web reading settings. Enabling requires an explicit origin
+/// allowlist or `open = true`. A loopback origin is accepted only when it is
+/// also named explicitly for development.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebSettings {
@@ -339,7 +342,7 @@ impl WebRuntime {
         match error.kind {
             NetworkErrorKind::OriginDenied => failure(
                 "origin_denied",
-                "Target origin is not in the explicit web allowlist",
+                "Target origin is not allowed by the configured web origin policy",
             ),
             NetworkErrorKind::AddressDenied => failure(
                 "address_denied",
@@ -955,7 +958,7 @@ fn definition(settings: &WebSettings, kind: WebToolKind) -> ToolDefinition {
     match kind {
         WebToolKind::Fetch => ToolDefinition {
             name: "fetch_url".into(),
-            description: "Fetch one explicit HTTP(S) URL from the host allowlist. The body is bounded, decoded as UTF-8, and returned as untrusted_web data. Only GET and HEAD are supported; redirects are checked one hop at a time.".into(),
+            description: "Fetch one explicit HTTP(S) URL allowed by the configured web origin policy (the explicit origin allowlist, or any public origin when open mode is enabled). The body is bounded, decoded as UTF-8, and returned as untrusted_web data. Only GET and HEAD are supported; redirects are checked one hop at a time.".into(),
             input_schema: serde_json::json!({
                 "type":"object",
                 "properties":{

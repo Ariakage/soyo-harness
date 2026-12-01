@@ -87,6 +87,12 @@ Soyo Harness 的说明文档默认使用中文，发行说明提供中英双语�
 | [2026-11-10 第二轮审查](reviews/review-2026-11-10_02.md) | N2 隔离与存储路径第二轮复核与回归证据 |
 | [2026-11-10 第三轮审查](reviews/review-2026-11-10_03.md) | N2 收尾一致性复核记录 |
 | [2026-11-11 N4 审查与整改](reviews/review-2026-11-11.md) | Goal 模块 15 项契约问题复现、修复与回归证据 |
+| [2026-11-18 全仓审查](reviews/review-2026-11-18.md) | N4 之后新增能力（Browser／VM、Web 读取、隔离、官方 provider）加权全仓审查 |
+| [2026-11-19 全仓审查（第二轮）](reviews/review-2026-11-19.md) | Soyo 更名、helper 守护进程与桌面端落地后的第二轮全仓审查，含 2026-11-18 修复复核 |
+| [2026-11-29 桌面 UX 批次与 CI 审查](reviews/review-2026-11-29.md) | 懒创建会话、工作区切换器等桌面 UX 批次与 CI 修复复核 |
+| [2026-11-29 能力面批次审查](reviews/review-2026-11-29-capabilities.md) | F-07／F-08／F-11／F-05／F-12 五批次实现与契约符合度复核 |
+| [2026-11-29 编排与 Goal 审查](reviews/review-2026-11-29-orchestration.md) | D-109–D-112 多 Agent 编排、D-104 MCP tasks 与 D-097 统一凭据契约复核 |
+| [2026-11-29 SDK 与远程执行审查](reviews/review-2026-11-29-sdk-remote.md) | F-13 wire 冻结、SDK、stdio MCP、TCP／HTTPS 传输与远程 worker 契约复核 |
 | [2026-12-01 全仓审查（第三轮）](reviews/review-2026-12-01.md) | 修复收尾后新增能力与安全边界复核，15 项问题（3 项 P1） |
 
 ### 发行说明与校验记录（`releases/`）

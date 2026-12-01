@@ -149,7 +149,7 @@ soyo --config /path/to/config.toml module vm enable
 
 ## 远程接入（SSH 隧道）
 
-`soyo helper` 默认只监听当前配置指纹对应的 Unix socket。远程场景可显式让 helper 监听回环 TCP 端口，再经 SSH 本地转发接入；NDJSON 帧格式、协议版本握手与全部已发布方法保持不变，SSH 隧道只替换承载的字节流。该路径不引入 TLS 或令牌认证，访问控制完全由 SSH 承担；需要 helper 自己认证远程客户端时使用下一节的 HTTP(S) + bearer token 传输（见[决策记录](decisions.md) D-113）。
+`soyo helper` 默认只监听当前配置指纹对应的 Unix socket。远程场景可显式让 helper 监听回环 TCP 端口，再经 SSH 本地转发接入（多用户主机上建议改用下文的 OpenSSH streamlocal 转发）；NDJSON 帧格式、协议版本握手与全部已发布方法保持不变，SSH 隧道只替换承载的字节流。该路径不引入 TLS 或令牌认证，访问控制完全由 SSH 承担；需要 helper 自己认证远程客户端时使用下一节的 HTTP(S) + bearer token 传输（见[决策记录](decisions.md) D-113）。
 
 在运行 helper 的机器上（示例端口 7100）：
 
@@ -168,10 +168,20 @@ SOYO_HELPER_LISTEN=tcp:127.0.0.1:7100 soyo --config /path/to/config.toml run '..
 
 客户端解析到 `tcp:` 端点时只拨号，绝不在本机拉起 helper；`unix:` 端点保持原有的私目录与对端 uid 校验，TCP 传输不具备这两项，访问控制由回环绑定与 SSH 自身认证承担。
 
+多用户主机上不建议使用回环 TCP 监听（风险见下文限制清单）。更稳妥的远程路径是 OpenSSH streamlocal 转发：helper 保持默认的 Unix socket 监听，SSH 转发直接指向 socket 文件，连接在 helper 一侧仍以 Unix socket 到达，保留 0600 socket 权限与对端 uid 校验（以运行 helper 的同一账号 SSH 登录即可通过校验）：
+
+```sh
+ssh -N -L 7100:/path/to/helper.sock user@helper-host
+SOYO_HELPER_LISTEN=tcp:127.0.0.1:7100 soyo --config /path/to/config.toml run '...'
+```
+
+其中 `/path/to/helper.sock` 为 helper 的默认 socket 路径 `<state_dir>/helper/<配置指纹>.sock`（见[配置](configuration.md)）。
+
 限制与安全说明：
 
 - TCP 监听仅限回环地址；隧道远端流量经 `ssh -L` 到达 helper 时呈现为回环连接。不要通过端口转发或防火墙把该端口暴露到非回环地址。
 - 当前 TCP 传输没有认证层：能连接到该回环端口的进程，其权限等同本机用户。需要认证时改用 HTTP(S) + bearer token 传输（见下节）。
+- 回环绑定不区分本地用户：多用户主机上同机其他本地用户同样能连接并驱动 helper；端口被他人抢先监听时，只拨号的客户端无法识别冒充者，会把提示、审批答复与附件发给占用端口的进程。多用户主机请改用上文 streamlocal 转发，或带认证的 HTTP(S) + bearer token 传输。
 - helper 仍按配置指纹独占（flock）：同一配置的 Unix 与 TCP 实例不能同时运行；`soyo kill` 在客户端解析到同一端点时照常生效。
 
 ## 远程接入（HTTP(S) + bearer token）
