@@ -38,12 +38,13 @@ use soyo_ipc::{
     tool_format,
     types::{
         ActiveSessionDto, ApprovalRequestDto, AttachmentTokenDto, BootstrapStateDto,
-        ContextEntryDto, DesktopError, DesktopStreamEnvelope, InputRequestDto, McpStatusBadgeDto,
-        MessageRoleDto, ModeStateDto, PermissionModeDto, ProfileOptionDto, RestoredMessageDto,
-        ResumeSessionDto, ResumeSessionResultDto, RunPromptParams, RunResultDto, RunStateDto,
-        SchemaEnvelopeDto, SchemaEventDto, SessionItemDto, SessionPageDto, SubmitPromptParams,
-        SubmitPromptResultDto, ThinkingSnapshotDto, TodoItemDto, ToolResultDto, UsageDayDto,
-        UsagePurposeDto, UsageStatsDto, UsageTotalsDto, WorkModeDto,
+        ContextEntryDto, DesktopError, DesktopStreamEnvelope, ForkSessionAtDto, InputRequestDto,
+        McpStatusBadgeDto, MessageRoleDto, ModeStateDto, PermissionModeDto, ProfileOptionDto,
+        RestoredMessageDto, ResumeSessionDto, ResumeSessionResultDto, RunPromptParams,
+        RunResultDto, RunStateDto, SchemaEnvelopeDto, SchemaEventDto, SessionItemDto,
+        SessionPageDto, SubmitPromptParams, SubmitPromptResultDto, ThinkingSnapshotDto,
+        TodoItemDto, ToolResultDto, UsageDayDto, UsagePurposeDto, UsageStatsDto, UsageTotalsDto,
+        WorkModeDto,
     },
 };
 use std::{
@@ -2553,6 +2554,142 @@ impl HostService {
         })
     }
 
+    /// Fork `session_id` into a new session whose history is the exact prefix
+    /// strictly before `ordinal`, then open the fork on this connection
+    /// (`fork_session_at`). Non-destructive: the source keeps every row, its
+    /// id and its lock file. Refuses while any run is active on the source
+    /// (`run_active`) and when another client owns it (`session_busy`); an
+    /// untracked source is exclusively locked for the copy.
+    pub async fn fork_session_at(
+        &self,
+        params: &ForkSessionAtDto,
+    ) -> Result<ResumeSessionResultDto, DesktopError> {
+        self.fork_session_at_for(0, params).await
+    }
+
+    pub async fn fork_session_at_for(
+        &self,
+        conn_id: u64,
+        params: &ForkSessionAtDto,
+    ) -> Result<ResumeSessionResultDto, DesktopError> {
+        let secrets = self.current_secrets();
+        let parsed_id = session::parse_id(&params.session_id).map_err(|err| {
+            DesktopError::new(
+                "invalid_session_id",
+                redaction::redact_str(&err.to_string(), &secrets),
+            )
+        })?;
+        let ordinal = usize::try_from(params.ordinal).map_err(|_| {
+            DesktopError::new(
+                "invalid_ordinal",
+                "Ordinal is out of range for this platform",
+            )
+        })?;
+        let cfg = {
+            let guard = self.inner.lock().await;
+            guard.config.clone().ok_or_else(|| {
+                DesktopError::new(
+                    "invalid_config",
+                    guard
+                        .config_error
+                        .clone()
+                        .unwrap_or_else(|| "Configuration is not loaded".into()),
+                )
+            })?
+        };
+
+        // Hold the source slot (and with it the source session lock) on a
+        // local for the whole fork: no run can start on a history we are
+        // copying. An untracked source is locked through its lock file by
+        // `session::fork_at`. On failure the slot is put back untouched.
+        let held = {
+            let mut guard = self.inner.lock().await;
+            if let Some(slot) = guard.sessions.get(&parsed_id) {
+                if slot.active_run_id.is_some() {
+                    return Err(DesktopError::new(
+                        "run_active",
+                        "Cancel or wait for the active run before rewinding",
+                    ));
+                }
+                if slot.owner_conn_id.is_some_and(|owner| owner != conn_id) {
+                    return Err(DesktopError::new(
+                        "session_busy",
+                        "Target session is owned by another connected client",
+                    ));
+                }
+            }
+            let other_connection = guard
+                .connection_sessions
+                .iter()
+                .any(|(other, sid)| *sid == parsed_id && *other != conn_id);
+            if other_connection {
+                return Err(DesktopError::new(
+                    "session_busy",
+                    "Target session is open in another connected client",
+                ));
+            }
+            guard.sessions.remove(&parsed_id)
+        };
+        // Map errors to `DesktopError` immediately: the boxed session error is
+        // not `Send` and must not live across the awaits below in this future.
+        let created = match &held {
+            Some(slot) => session::fork_from(&cfg, &slot.prepared.session, ordinal)
+                .await
+                .map_err(|err| fork_error(err, &secrets)),
+            None => session::fork_at(&cfg, &params.session_id, ordinal)
+                .await
+                .map_err(|err| fork_error(err, &secrets)),
+        };
+        let prepared = match created {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(slot) = held {
+                    // Put the source back unless a concurrent request already
+                    // installed a fresher slot for it.
+                    self.inner
+                        .lock()
+                        .await
+                        .sessions
+                        .entry(parsed_id)
+                        .or_insert(slot);
+                }
+                return Err(error);
+            }
+        };
+        // The fork is durable; releasing the source now is safe and lets a
+        // later resume observe it exactly as before.
+        drop(held);
+        self.remove_attachment_scope(parsed_id);
+
+        let effective_sid = prepared.session.id.0.to_string();
+        {
+            let mut guard = self.inner.lock().await;
+            self.sync_attachment_scope(Some(&prepared));
+            let sid = prepared.session.id;
+            guard.sessions.insert(
+                sid,
+                SessionSlot {
+                    prepared,
+                    active_run_id: None,
+                    last_usage: None,
+                    owner_conn_id: Some(conn_id),
+                    permissions_mode: cfg.permissions_mode,
+                    release_after_run: false,
+                },
+            );
+            guard.connection_sessions.insert(conn_id, sid);
+            guard.evict_idle_sessions();
+        }
+        let bootstrap = self
+            .get_bootstrap_state_for(conn_id, Some(&effective_sid))
+            .await;
+        Ok(ResumeSessionResultDto {
+            bootstrap,
+            recovered_runs: 0,
+            recovered_tools: 0,
+        })
+    }
+
     /// Drop this connection's prepared session handle (`release_session`).
     /// Never fails when another session is running.
     pub async fn release_session(&self) -> Result<(), DesktopError> {
@@ -3703,6 +3840,7 @@ fn restore_messages(
             if index >= visible_start {
                 push_restored_item(
                     &history[index],
+                    index,
                     &safe_model,
                     secrets,
                     &mut seq,
@@ -3733,6 +3871,7 @@ fn restore_messages(
                     text: redaction::redact_str(&thought, secrets),
                     streaming: false,
                     truncated: false,
+                    ordinal: None,
                     tool_call_id: None,
                     tool_name: None,
                     tool_summary: None,
@@ -3740,8 +3879,17 @@ fn restore_messages(
                     media_refs: Vec::new(),
                 });
             }
-            for item in &history[index.max(visible_start)..end] {
-                push_restored_item(item, &safe_model, secrets, &mut seq, &mut tools, &mut out);
+            let start = index.max(visible_start);
+            for (offset, item) in history[start..end].iter().enumerate() {
+                push_restored_item(
+                    item,
+                    start + offset,
+                    &safe_model,
+                    secrets,
+                    &mut seq,
+                    &mut tools,
+                    &mut out,
+                );
             }
         }
         index = end;
@@ -3752,6 +3900,7 @@ fn restore_messages(
 
 fn push_restored_item(
     item: &HistoryItem,
+    ordinal: usize,
     safe_model: &str,
     secrets: &[String],
     seq: &mut u64,
@@ -3768,6 +3917,7 @@ fn push_restored_item(
                 text: redaction::redact_str(&media::display(text), secrets),
                 streaming: false,
                 truncated: false,
+                ordinal: u32::try_from(ordinal).ok(),
                 tool_call_id: None,
                 tool_name: None,
                 tool_summary: None,
@@ -3784,6 +3934,7 @@ fn push_restored_item(
                 text: redaction::redact_str(text, secrets),
                 streaming: false,
                 truncated: false,
+                ordinal: None,
                 tool_call_id: None,
                 tool_name: None,
                 tool_summary: None,
@@ -3800,6 +3951,7 @@ fn push_restored_item(
                 text: redaction::redact_str(text, secrets),
                 streaming: false,
                 truncated: true,
+                ordinal: None,
                 tool_call_id: None,
                 tool_name: None,
                 tool_summary: None,
@@ -3825,6 +3977,7 @@ fn push_restored_item(
                 text: formatted,
                 streaming: false,
                 truncated: false,
+                ordinal: None,
                 tool_call_id: Some(call.call_id.clone()),
                 tool_name: Some(safe_name.clone()),
                 tool_summary: summary,
@@ -3861,6 +4014,7 @@ fn push_restored_item(
                     text: dto.formatted,
                     streaming: false,
                     truncated: dto.truncated,
+                    ordinal: None,
                     tool_call_id: Some(call_id.clone()),
                     tool_name: None,
                     tool_summary: dto.summary,
@@ -3871,6 +4025,23 @@ fn push_restored_item(
         }
         _ => {}
     }
+}
+
+/// Map a `session::fork_at` failure onto a stable desktop error code. The
+/// message is redacted before it leaves the host, exactly like resume errors.
+fn fork_error(err: Box<dyn std::error::Error>, secrets: &[String]) -> DesktopError {
+    let message = redaction::redact_str(&err.to_string(), secrets);
+    let code = match err
+        .downcast_ref::<BoundaryError>()
+        .map(|err| err.0.code.as_str())
+    {
+        Some("session_busy") => "session_busy",
+        Some("session_not_found") => "session_not_found",
+        _ if message.contains("session not found") => "session_not_found",
+        _ if message.contains("fork boundary") => "invalid_ordinal",
+        _ => "fork_failed",
+    };
+    DesktopError::new(code, message)
 }
 
 pub fn expand_attachments(text: &str, attachments: &[AttachmentTokenDto]) -> String {

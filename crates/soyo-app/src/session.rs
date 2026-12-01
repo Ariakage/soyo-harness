@@ -398,6 +398,99 @@ pub async fn fork_migrated(
         migration_info,
     ))
 }
+/// Fork a new session containing the exact history prefix strictly before
+/// `ordinal`, under the source session's exclusive lock. The source is only
+/// read: its rows, lock and guard stay untouched. `ordinal` must address a
+/// stored `UserText` item so a fork never cuts through a tool call chain.
+pub async fn fork_at(
+    config: &Config,
+    raw: &str,
+    ordinal: usize,
+) -> Result<Prepared, Box<dyn std::error::Error>> {
+    let id = parse_id(raw)?;
+    let store = {
+        let owned = config.clone();
+        crate::offload(move || open(&owned)).await?
+    };
+    if store.load_session(id).await?.is_none() {
+        return Err("session not found".into());
+    }
+    drop(store);
+    // A live runtime (another process or another prepared handle) holds this
+    // lock; refuse instead of copying history it may still be appending to.
+    let lock = {
+        let owned = config.clone();
+        crate::offload_boundary(move || SqliteStore::lock_existing(&owned.data_dir, id)).await?
+    };
+    let store = {
+        let owned = config.clone();
+        crate::offload(move || open(&owned)).await?
+    };
+    let source = store.load_session(id).await?.ok_or("session not found")?;
+    let prepared = fork_from(config, &source, ordinal).await;
+    drop(lock);
+    prepared
+}
+
+/// Create a forked session from history the caller already loaded while
+/// holding the source session's exclusive lock. Used by the host when the
+/// source is its own tracked session (the prepared handle owns the lock).
+pub async fn fork_from(
+    config: &Config,
+    source: &Session,
+    ordinal: usize,
+) -> Result<Prepared, Box<dyn std::error::Error>> {
+    if !matches!(source.history.get(ordinal), Some(HistoryItem::UserText(_))) {
+        return Err("fork boundary must address a user message".into());
+    }
+    let profile = config
+        .profiles
+        .get(&source.profile)
+        .ok_or("session profile not found")?;
+    let protocol = match profile.protocol {
+        Protocol::ChatCompletions => ModelProtocol::ChatCompletions,
+        Protocol::Responses => ModelProtocol::Responses,
+        Protocol::AnthropicMessages => ModelProtocol::AnthropicMessages,
+    };
+    // The fork replays the source's provider items verbatim, so a changed
+    // model or protocol would make that history unreplayable.
+    if source.model != profile.model || source.protocol != protocol {
+        return Err("session model or protocol changed; start a new session".into());
+    }
+    let workspace =
+        std::fs::canonicalize(&source.workspace).map_err(|_| "workspace is unavailable")?;
+    check_roots(config, &workspace, source.work_mode)?;
+    let fingerprint = profile.fingerprint()?;
+    let forked = Session {
+        id: SessionId::new(),
+        workspace,
+        work_mode: source.work_mode,
+        profile: source.profile.clone(),
+        protocol,
+        model: source.model.clone(),
+        history: source.history[..ordinal].to_vec(),
+    };
+    let media_capabilities = profile.multimodal;
+    let forked_id = forked.id;
+    let owned = config.clone();
+    let (store, media, lock) = crate::offload(move || {
+        let store = open(&owned)?;
+        let media = media_store(&owned)?;
+        let lock = store.lock_session(forked_id)?;
+        Ok::<_, Box<dyn std::error::Error>>((store, media, lock))
+    })
+    .await?;
+    store.create_session(&forked, &fingerprint).await?;
+    Ok(Prepared {
+        store,
+        media,
+        media_capabilities,
+        session: forked,
+        _lock: lock,
+        recovery: RecoverySummary::default(),
+    })
+}
+
 /// Persist user input, then reload the durable session. Propagates storage errors.
 pub async fn append(
     prepared: &mut Prepared,

@@ -727,6 +727,18 @@ pub struct ResumeSessionDto {
     pub migrate_history: bool,
 }
 
+/// Parameters for `fork_session_at`: create a brand-new session whose
+/// history is the exact prefix of `session_id` strictly before `ordinal`
+/// (the durable history ordinal of the user message being edited). The
+/// source session is never modified and keeps its id, rows and lock file.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ForkSessionAtDto {
+    pub session_id: String,
+    /// History ordinal of the user message to rewind to; the fork keeps
+    /// every item strictly before it.
+    pub ordinal: u32,
+}
+
 /// Paginated session metadata returned by `list_sessions`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SessionItemDto {
@@ -772,6 +784,11 @@ pub struct RestoredMessageDto {
     pub text: String,
     pub streaming: bool,
     pub truncated: bool,
+    /// Durable history ordinal of this item. Present for restored user
+    /// messages only: clients rewind/refork at exactly these turn
+    /// boundaries, so other roles stay `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u32>,
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
     pub tool_summary: Option<String>,

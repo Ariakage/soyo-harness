@@ -708,6 +708,19 @@ async fn dispatch(
             };
             r.await.and_then(ok)
         }
+        "fork_session_at" => {
+            let r = async {
+                let fork: soyo_ipc::types::ForkSessionAtDto = serde_json::from_value(params)
+                    .map_err(|err| {
+                        DesktopError::new(
+                            "invalid_params",
+                            format!("fork_session_at params: {err}"),
+                        )
+                    })?;
+                service.fork_session_at_for(conn_id, &fork).await
+            };
+            r.await.and_then(ok)
+        }
         "release_session" => {
             let sid = param_opt_str(&params, "session_id");
             service.release_session_for(conn_id, sid).await.and_then(ok)

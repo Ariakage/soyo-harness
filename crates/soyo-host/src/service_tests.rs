@@ -10,7 +10,7 @@ mod tests {
         contract::{BoundaryError, HistoryItem, ModelPurpose, ToolCall, Usage},
     };
     use soyo_ipc::types::{
-        DesktopStreamEnvelope, ResumeSessionDto, SubmitPromptParams, WorkModeDto,
+        DesktopStreamEnvelope, ForkSessionAtDto, ResumeSessionDto, SubmitPromptParams, WorkModeDto,
     };
     use std::{
         collections::VecDeque,
@@ -2273,5 +2273,166 @@ enabled = true
             .await
             .unwrap();
         assert_eq!(all_page.items.len(), 2);
+    }
+
+    async fn drain_completed(rx: &mut mpsc::UnboundedReceiver<DesktopStreamEnvelope>) {
+        while let Some(env) = rx.recv().await {
+            if matches!(env, DesktopStreamEnvelope::RunCompleted { .. }) {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fork_session_at_rewinds_history_and_keeps_the_source_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["answer".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let first = state
+            .submit_prompt(submit_params("first prompt"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        drain_completed(&mut rx).await;
+        let session_id = first.session_id.clone();
+
+        // Second turn: history becomes [user1, assistant1, user2, assistant2].
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        state
+            .submit_prompt(
+                SubmitPromptParams {
+                    prompt: "second prompt".into(),
+                    session_id: Some(session_id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx),
+            )
+            .await
+            .unwrap();
+        drain_completed(&mut rx).await;
+
+        // Rewind to just before the second user message (ordinal 2).
+        let forked = state
+            .fork_session_at(&ForkSessionAtDto {
+                session_id: session_id.clone(),
+                ordinal: 2,
+            })
+            .await
+            .unwrap();
+        let forked_session = forked.bootstrap.session.expect("fork opens as a session");
+        assert_ne!(forked_session.id, session_id);
+        let texts: Vec<&str> = forked_session
+            .messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect();
+        assert!(texts.contains(&"first prompt"));
+        assert!(texts.contains(&"answer"));
+        assert!(!texts.iter().any(|text| text.contains("second prompt")));
+        let user_ordinal = forked_session
+            .messages
+            .iter()
+            .find(|m| m.role == soyo_ipc::types::MessageRoleDto::User)
+            .and_then(|m| m.ordinal);
+        assert_eq!(user_ordinal, Some(0));
+
+        // The source kept both turns and remains resumable once released.
+        let source_record = state.get_session(&session_id).await.unwrap();
+        let source_history = source_record["history"]
+            .as_array()
+            .expect("source history is readable");
+        assert_eq!(source_history.len(), 4);
+        let forked_id = forked_session.id;
+        state
+            .release_session_for(0, Some(forked_id.as_str()))
+            .await
+            .unwrap();
+        let resumed = state
+            .resume_session(&ResumeSessionDto {
+                session_id: session_id.clone(),
+                accept_config_change: false,
+                cwd_explicit: false,
+                profile_explicit: false,
+                mode_override: None,
+                migrate_history: false,
+            })
+            .await
+            .unwrap();
+        let resumed_session = resumed.bootstrap.session.expect("source resumes");
+        assert_eq!(resumed_session.id, session_id);
+        assert!(
+            resumed_session
+                .messages
+                .iter()
+                .any(|m| m.text.contains("second prompt"))
+        );
+
+        // A non-user boundary is refused and leaves the open source intact.
+        let err = state
+            .fork_session_at(&ForkSessionAtDto {
+                session_id: session_id.clone(),
+                ordinal: 1,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_ordinal");
+        let bootstrap = state.get_bootstrap_state().await;
+        assert_eq!(
+            bootstrap.session.map(|s| s.id),
+            Some(session_id),
+            "failed fork must restore the source slot"
+        );
+    }
+
+    #[tokio::test]
+    async fn fork_session_at_refuses_while_a_run_is_active() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["slow answer".into()],
+                thinking: None,
+                delay_ms: 150,
+            })
+        }));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let submitted = state
+            .submit_prompt(submit_params("hold the run"), StreamSink::Mpsc(tx))
+            .await
+            .unwrap();
+        let session_id = submitted.session_id.clone();
+        let err = state
+            .fork_session_at(&ForkSessionAtDto {
+                session_id: session_id.clone(),
+                ordinal: 0,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "run_active");
+
+        drain_completed(&mut rx).await;
+        let forked = state
+            .fork_session_at(&ForkSessionAtDto {
+                session_id,
+                ordinal: 0,
+            })
+            .await
+            .unwrap();
+        assert!(
+            forked
+                .bootstrap
+                .session
+                .expect("fork opens")
+                .messages
+                .is_empty()
+        );
     }
 }
