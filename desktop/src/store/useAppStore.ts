@@ -38,6 +38,16 @@ export type ResolvedTheme = "dark" | "light";
 export type ConversationFont = "default" | "serif" | "system";
 export type ConversationFontSize = 13 | 14 | 16;
 
+/**
+ * A thinking snapshot plus the transcript position it belongs to: the id of
+ * the last message that existed when this request's card first arrived.
+ * Rendering places the card right after that message, so a request that only
+ * produced a tool call keeps its reasoning above that tool card.
+ */
+export interface DesktopThinkingEntry extends ThinkingSnapshotDto {
+  anchor_id: string | null;
+}
+
 export interface DesktopMessage {
   id: string;
   role: MessageRoleDto;
@@ -67,7 +77,7 @@ export interface AppState {
   pendingMode: WorkModeDto | null;
   permissionMode: PermissionModeDto;
   messages: DesktopMessage[];
-  thinkingEntries: ThinkingSnapshotDto[];
+  thinkingEntries: DesktopThinkingEntry[];
   contextEntries: ContextEntryDto[];
   contextSkillsCount: number | null;
   contextEstimated: boolean;
@@ -1506,14 +1516,19 @@ export const useAppStore = create<AppState>((set, get) => {
           case "thinking": {
             // Each run streams a snapshot of its own thinking log. Merge by
             // request id instead of replacing so earlier replies keep their
-            // reasoning cards when a new turn starts.
+            // reasoning cards when a new turn starts. A card is anchored to
+            // the last message present when its request first appeared, so
+            // reasoning that only led to a tool call stays above that call.
             const merged = new Map(
               state.thinkingEntries.map((entry) => [entry.request_id, entry])
             );
+            const anchorId = state.messages.at(-1)?.id ?? null;
             for (const entry of envelope.data) {
+              const prior = merged.get(entry.request_id);
               merged.set(entry.request_id, {
                 ...entry,
                 text: sanitizeDisplayText(entry.text),
+                anchor_id: prior ? prior.anchor_id : anchorId,
               });
             }
             return { thinkingEntries: [...merged.values()] };

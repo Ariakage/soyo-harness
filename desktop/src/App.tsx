@@ -180,24 +180,23 @@ export function App() {
   const permissionMode = useAppStore((s) => s.permissionMode);
   const messages = useAppStore((s) => s.messages);
   const thinkingEntries = useAppStore((s) => s.thinkingEntries);
-  // Thinking snapshots belong to the model request that produced them.
-  // Render each request's card directly above its assistant reply so the
-  // reasoning stays attached to the answer instead of trailing the
-  // transcript once the reply lands.
-  const { thinkingByRequest, inlineThinkingRequests } = useMemo(() => {
-    const byRequest = new Map<string, typeof thinkingEntries>();
+  // Thinking cards are anchored to the message that existed when their
+  // request first appeared, so reasoning that produced a tool call renders
+  // above that call and reasoning that produced text renders above the
+  // reply. Entries anchored to the last message (or to a message no longer
+  // in the trimmed window) render at the end of the stream.
+  const thinkingCards = useMemo(() => {
+    const byPosition = new Map<number, typeof thinkingEntries>();
+    const indexById = new Map(messages.map((message, index) => [message.id, index]));
     for (const entry of thinkingEntries) {
-      const list = byRequest.get(entry.request_id) ?? [];
+      const anchorIndex =
+        entry.anchor_id !== null ? indexById.get(entry.anchor_id) : undefined;
+      const position = anchorIndex === undefined ? 0 : anchorIndex + 1;
+      const list = byPosition.get(position) ?? [];
       list.push(entry);
-      byRequest.set(entry.request_id, list);
+      byPosition.set(position, list);
     }
-    const inlined = new Set<string>();
-    for (const message of messages) {
-      if (!message.id.startsWith("model:")) continue;
-      const requestId = message.id.slice(message.id.lastIndexOf(":") + 1);
-      if (byRequest.has(requestId)) inlined.add(requestId);
-    }
-    return { thinkingByRequest: byRequest, inlineThinkingRequests: inlined };
+    return byPosition;
   }, [messages, thinkingEntries]);
   const contextEntries = useAppStore((s) => s.contextEntries);
   const contextSkillsCount = useAppStore((s) => s.contextSkillsCount);
@@ -1604,7 +1603,9 @@ export function App() {
                       </div>
                     )}
 
-                    {messages.map((msg) => {
+                    {messages.flatMap((msg, index) => {
+                      const cards = thinkingCards.get(index);
+                      const element = (() => {
                       if (msg.role === "user") {
                         return (
                           <div
@@ -1732,32 +1733,28 @@ export function App() {
                           )}
                         </article>
                       );
-                      const requestId = msg.id.startsWith("model:")
-                        ? msg.id.slice(msg.id.lastIndexOf(":") + 1)
-                        : null;
-                      const inlineThinking = requestId
-                        ? thinkingByRequest.get(requestId)
-                        : undefined;
-                      if (!inlineThinking) return assistantReply;
-                      return [
-                        <ThinkingCardView
-                          key={`thinking:${requestId}`}
-                          entries={inlineThinking}
-                        />,
-                        assistantReply,
-                      ];
+                      return assistantReply;
+                      })();
+                      return cards
+                        ? [
+                            <ThinkingCardView
+                              key={`thinking:${index}`}
+                              entries={cards}
+                            />,
+                            element,
+                          ]
+                        : [element];
                     })}
 
-                    {thinkingEntries.some(
-                      (entry) => !inlineThinkingRequests.has(entry.request_id)
-                    ) && (
-                      <ThinkingCardView
-                        entries={thinkingEntries.filter(
-                          (entry) =>
-                            !inlineThinkingRequests.has(entry.request_id)
-                        )}
-                      />
-                    )}
+                    {[...thinkingCards.entries()]
+                      .filter(([position]) => position >= messages.length)
+                      .sort(([left], [right]) => left - right)
+                      .map(([position, entries]) => (
+                        <ThinkingCardView
+                          key={`thinking:tail:${position}`}
+                          entries={entries}
+                        />
+                      ))}
 
                     {pendingApproval && (
                       <ApprovalDialog
