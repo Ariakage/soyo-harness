@@ -231,6 +231,7 @@
 | :--- | :--- | :--- |
 | 多轮对话 · 每条回答保留自己的 Thought 卡片（实机） | [thinking-attached-dark.png](screenshots/desktop/thinking-attached-dark.png) | — |
 | 多轮对话 · 工具调用与思考按序归属（实机） | [thinking-attached-continued-dark.png](screenshots/desktop/thinking-attached-continued-dark.png) | — |
+| 会话重载后 · 历史 reasoning 以折叠卡片恢复（实机，`fcca185`） | [thinking-restored-dark.png](screenshots/desktop/thinking-restored-dark.png) | — |
 
 ---
 
