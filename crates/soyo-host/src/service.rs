@@ -1068,6 +1068,15 @@ impl HostService {
         }
         let expanded = expand_attachments(&params.prompt, &params.attachments);
         let secrets = self.current_secrets();
+        // A staged attachment must still match the identity recorded when the
+        // helper read it: a file replaced or truncated between staging and
+        // submit (another local user on a shared temp directory, review A-07)
+        // fails the submit instead of silently delivering different bytes.
+        crate::attachment::verify_staged_identities(&self.staged_drafts, &params.attachments)
+            .map_err(|err| {
+                let message = redaction::redact_str(&err.message, &secrets);
+                DesktopError::new(err.code, message)
+            })?;
 
         let target_sid: Option<SessionId>;
         let run_cfg: Option<Config>;
@@ -1266,6 +1275,12 @@ impl HostService {
             })?),
             None => None,
         };
+        // Same replacement guard as the interactive submit (review A-07).
+        crate::attachment::verify_staged_identities(&self.staged_drafts, &params.attachments)
+            .map_err(|err| {
+                let message = redaction::redact_str(&err.message, &secrets);
+                DesktopError::new(err.code, message)
+            })?;
         let expanded = expand_attachments(&params.prompt, &params.attachments);
 
         let (cfg, workspace, sid, recovered_runs, recovered_tools) = {

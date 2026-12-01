@@ -6,7 +6,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use soyo_core::{contract::SessionId, output_store::OutputStore};
 use soyo_ipc::{
     redaction,
-    types::{DesktopError, StagedAttachmentDto},
+    types::{AttachmentTokenDto, DesktopError, StagedAttachmentDto},
 };
 use std::{
     collections::HashMap,
@@ -25,10 +25,31 @@ const MAX_STAGED_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 pub type ActiveAttachmentScope = HashMap<SessionId, Arc<OutputStore>>;
 
+/// Filesystem identity of a staged attachment source, captured when the
+/// helper reads the file into the draft store. Submit re-checks the identity
+/// so a file replaced or truncated between staging and submit is rejected
+/// instead of silently delivering different bytes (review A-07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedFileIdentity {
+    pub dev: u64,
+    pub inode: u64,
+    pub size: u64,
+}
+
+fn file_identity(meta: &fs::Metadata) -> StagedFileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    StagedFileIdentity {
+        dev: meta.dev(),
+        inode: meta.ino(),
+        size: meta.len(),
+    }
+}
+
 #[derive(Clone)]
 pub struct StagedDraft {
     pub dto: StagedAttachmentDto,
     pub bytes: Vec<u8>,
+    pub identity: StagedFileIdentity,
 }
 
 /// Transport-neutral response for a resolved attachment request.
@@ -169,6 +190,9 @@ pub fn stage_attachment_files(
                 "Attachment exceeds the 32 MiB limit",
             ));
         }
+        // Identity of the open handle — the file these bytes were actually
+        // read from, compared again when the attachment is submitted.
+        let identity = file_identity(&meta);
 
         let mut bytes = Vec::new();
         file.take(MAX_ATTACHMENT_BYTES as u64 + 1)
@@ -202,7 +226,11 @@ pub fn stage_attachment_files(
             kind: kind.to_owned(),
             preview_url: format!("{ATTACHMENT_SCHEME}://localhost/draft/{id}"),
         };
-        prepared_items.push(StagedDraft { dto, bytes });
+        prepared_items.push(StagedDraft {
+            dto,
+            bytes,
+            identity,
+        });
     }
 
     let mut guard = drafts
@@ -225,6 +253,64 @@ pub fn stage_attachment_files(
         guard.insert(item.dto.id.clone(), item);
     }
     Ok(out)
+}
+
+/// Verify that every submitted attachment still points at the file the helper
+/// staged. Attachments whose path matches no staged draft (markers typed
+/// directly into a prompt by the CLI/TUI) are skipped — their bytes were
+/// never vouched for by staging. A staged file that was replaced (different
+/// inode), rewritten in place (different size), turned into a symlink, or
+/// deleted rejects the submit so the client can re-attach (review A-07).
+pub fn verify_staged_identities(
+    drafts: &StdMutex<HashMap<String, StagedDraft>>,
+    attachments: &[AttachmentTokenDto],
+) -> Result<(), DesktopError> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let Ok(guard) = drafts.lock() else {
+        return Err(DesktopError::new(
+            "state_lock",
+            "staged attachment lock failed",
+        ));
+    };
+    for item in attachments {
+        let Some(draft) = guard.values().find(|draft| draft.dto.path == item.path) else {
+            continue;
+        };
+        let path = PathBuf::from(&item.path);
+        let sym_meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                return Err(DesktopError::new(
+                    "attachment_missing",
+                    format!(
+                        "Attachment '{}' was removed after staging; attach it again",
+                        draft.dto.filename
+                    ),
+                ));
+            }
+        };
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err(DesktopError::new(
+                "attachment_changed",
+                format!(
+                    "Attachment '{}' no longer points at a regular file; attach it again",
+                    draft.dto.filename
+                ),
+            ));
+        }
+        if file_identity(&sym_meta) != draft.identity {
+            return Err(DesktopError::new(
+                "attachment_changed",
+                format!(
+                    "Attachment '{}' changed since it was staged; attach it again",
+                    draft.dto.filename
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn percent_decode(input: &str) -> Result<String, ()> {
@@ -389,6 +475,11 @@ mod tests {
                 StagedDraft {
                     dto,
                     bytes: vec![1],
+                    identity: StagedFileIdentity {
+                        dev: 0,
+                        inode: 0,
+                        size: 1,
+                    },
                 },
             );
         }
@@ -396,5 +487,90 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "attachment_limit_exceeded");
         assert_eq!(drafts.lock().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn submit_accepts_an_unchanged_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        let drafts = StdMutex::new(HashMap::new());
+        let staged =
+            stage_attachment_files(&[file.to_string_lossy().into_owned()], &drafts, &[]).unwrap();
+        let token = AttachmentTokenDto {
+            token: staged[0].token.clone(),
+            path: staged[0].path.clone(),
+        };
+        assert!(verify_staged_identities(&drafts, &[token]).is_ok());
+        // Attachments that were never staged are out of scope for the check.
+        let typed = AttachmentTokenDto {
+            token: "@/nowhere/typed.png".into(),
+            path: "/nowhere/typed.png".into(),
+        };
+        assert!(verify_staged_identities(&drafts, &[typed]).is_ok());
+        assert!(verify_staged_identities(&drafts, &[]).is_ok());
+    }
+
+    #[test]
+    fn submit_rejects_a_replaced_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        let drafts = StdMutex::new(HashMap::new());
+        let staged =
+            stage_attachment_files(&[file.to_string_lossy().into_owned()], &drafts, &[]).unwrap();
+        // Another local user swaps the file for their own content.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, b"someone-else").unwrap();
+        let token = AttachmentTokenDto {
+            token: staged[0].token.clone(),
+            path: staged[0].path.clone(),
+        };
+        let err = verify_staged_identities(&drafts, &[token]).unwrap_err();
+        assert_eq!(err.code, "attachment_changed");
+    }
+
+    #[test]
+    fn submit_rejects_a_rewritten_or_missing_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, b"short").unwrap();
+        let drafts = StdMutex::new(HashMap::new());
+        let staged =
+            stage_attachment_files(&[file.to_string_lossy().into_owned()], &drafts, &[]).unwrap();
+        let token = AttachmentTokenDto {
+            token: staged[0].token.clone(),
+            path: staged[0].path.clone(),
+        };
+
+        // Same inode, different size: the file was rewritten in place.
+        std::fs::write(&file, b"much longer content now").unwrap();
+        let err = verify_staged_identities(&drafts, &[token.clone()]).unwrap_err();
+        assert_eq!(err.code, "attachment_changed");
+
+        // Deleted between staging and submit.
+        std::fs::remove_file(&file).unwrap();
+        let err = verify_staged_identities(&drafts, &[token]).unwrap_err();
+        assert_eq!(err.code, "attachment_missing");
+    }
+
+    #[test]
+    fn submit_rejects_a_staged_path_swapped_to_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.png");
+        std::fs::write(&target, b"target").unwrap();
+        let file = dir.path().join("link.png");
+        std::fs::write(&file, b"png").unwrap();
+        let drafts = StdMutex::new(HashMap::new());
+        let staged =
+            stage_attachment_files(&[file.to_string_lossy().into_owned()], &drafts, &[]).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let token = AttachmentTokenDto {
+            token: staged[0].token.clone(),
+            path: staged[0].path.clone(),
+        };
+        let err = verify_staged_identities(&drafts, &[token]).unwrap_err();
+        assert_eq!(err.code, "attachment_changed");
     }
 }
