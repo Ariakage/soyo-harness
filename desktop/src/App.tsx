@@ -1708,6 +1708,26 @@ export function App() {
                         );
                       }
 
+                      if (msg.role === "thinking") {
+                        // Restored sessions carry provider reasoning as
+                        // history rows; render them with the same collapsed
+                        // card the live stream uses instead of plain text.
+                        return (
+                          <ThinkingCardView
+                            key={msg.id}
+                            entries={[
+                              {
+                                request_id: msg.id,
+                                text: msg.text,
+                                active: false,
+                                truncated: msg.truncated,
+                                available: true,
+                              },
+                            ]}
+                          />
+                        );
+                      }
+
                       /* Assistant replies render unbubbled directly on --surface-main with hover actions (§8.12) */
                       const assistantReply = (
                         <article key={msg.id} className="soyo-msg-enter group py-0.5">
