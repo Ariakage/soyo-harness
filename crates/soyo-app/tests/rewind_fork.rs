@@ -1,7 +1,7 @@
 use serde_json::json;
 use soyo_app::session;
 use soyo_core::{
-    boundary::Store,
+    boundary::{Store, StoreChange},
     config::{Environment, Overrides},
     contract::{HistoryItem, ModelProtocol, SessionId, ToolCall, ToolResult},
 };
@@ -106,6 +106,146 @@ async fn fork_at_keeps_the_prefix_and_never_touches_the_source() {
 
 fn source_history_workspace(cfg: &soyo_core::config::Config) -> std::path::PathBuf {
     std::fs::canonicalize(&cfg.cwd).unwrap()
+}
+
+/// A valid-shaped durable media reference. The fork refusal only inspects
+/// references and never loads them, so no OutputStore object is needed.
+fn media_reference() -> String {
+    format!("soyo-media://media_{}_{}", "a".repeat(32), "b".repeat(64))
+}
+
+/// Persist a session whose durable history is exactly `items`. Items are
+/// committed raw (like the post-capture text the runtime stores) so fixtures
+/// can carry scheme markers that no capture pass would accept.
+async fn create_session_with_history(
+    cfg: &soyo_core::config::Config,
+    items: Vec<HistoryItem>,
+) -> SessionId {
+    let mut original = soyo_app::new_session(cfg).unwrap();
+    original.history = Vec::new();
+    let id = original.id;
+    let prepared = session::create(cfg, original).await.unwrap();
+    let store = prepared.store.clone();
+    drop(prepared);
+    let changes: Vec<StoreChange> = items
+        .into_iter()
+        .map(|item| StoreChange::History {
+            session_id: id,
+            item,
+        })
+        .collect();
+    store.commit(&changes).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn fork_at_refuses_a_prefix_with_user_media() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (cfg, _ws) = fixture_config(tmp.path());
+    let marker = format!("[Image 1](<{}>)", media_reference());
+    let source_id = create_session_with_history(
+        &cfg,
+        vec![
+            HistoryItem::UserText(format!("look at this {marker}")),
+            HistoryItem::AssistantText("first answer".into()),
+            HistoryItem::UserText("second question".into()),
+        ],
+    )
+    .await;
+    let store = session::open(&cfg).unwrap();
+    let before = store.list_sessions(0, 100, None).await.unwrap().len();
+
+    let err = match session::fork_at(&cfg, &source_id.0.to_string(), 2).await {
+        Ok(_) => panic!("a media-bearing prefix must refuse the fork"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string()
+            .contains("fork prefix contains media snapshots"),
+        "unexpected error: {err}"
+    );
+    let after = store.list_sessions(0, 100, None).await.unwrap().len();
+    assert_eq!(before, after, "rejected forks must not create sessions");
+}
+
+#[tokio::test]
+async fn fork_at_refuses_a_prefix_with_tool_media() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (cfg, _ws) = fixture_config(tmp.path());
+    let mut screenshot = ToolResult::success(Some(json!({"content":"screenshot saved"})));
+    screenshot.media_refs.push(media_reference());
+    let source_id = create_session_with_history(
+        &cfg,
+        vec![
+            HistoryItem::UserText("capture the page".into()),
+            HistoryItem::ToolCall(ToolCall {
+                call_id: "c1".into(),
+                name: "browser_screenshot".into(),
+                arguments: "{}".into(),
+            }),
+            HistoryItem::ToolResult {
+                call_id: "c1".into(),
+                result: screenshot,
+            },
+            HistoryItem::AssistantText("done".into()),
+            HistoryItem::UserText("second question".into()),
+        ],
+    )
+    .await;
+    let store = session::open(&cfg).unwrap();
+    let before = store.list_sessions(0, 100, None).await.unwrap().len();
+
+    let err = match session::fork_at(&cfg, &source_id.0.to_string(), 4).await {
+        Ok(_) => panic!("a tool-media prefix must refuse the fork"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string()
+            .contains("fork prefix contains media snapshots"),
+        "unexpected error: {err}"
+    );
+    let after = store.list_sessions(0, 100, None).await.unwrap().len();
+    assert_eq!(before, after, "rejected forks must not create sessions");
+}
+
+#[tokio::test]
+async fn fork_at_allows_media_on_the_edited_message_itself() {
+    // The refusal covers only the retained prefix; the message being edited is
+    // dropped from the fork, so its own attachment must not block the fork.
+    let tmp = tempfile::tempdir().unwrap();
+    let (cfg, _ws) = fixture_config(tmp.path());
+    let marker = format!("[Image 1](<{}>)", media_reference());
+    let source_id = create_session_with_history(
+        &cfg,
+        vec![
+            HistoryItem::UserText("first question".into()),
+            HistoryItem::AssistantText("first answer".into()),
+            HistoryItem::UserText(format!("edit me {marker}")),
+        ],
+    )
+    .await;
+
+    let forked = session::fork_at(&cfg, &source_id.0.to_string(), 2)
+        .await
+        .unwrap();
+    assert_eq!(forked.session.history.len(), 2);
+    assert!(forked.session.history.iter().all(|item| !matches!(
+        item,
+        HistoryItem::UserText(text) if soyo_core::media::has_media(text)
+    )));
+
+    // The source keeps its own attachment-bearing message untouched.
+    let reloaded = forked
+        .store
+        .load_session(source_id)
+        .await
+        .unwrap()
+        .expect("source session survives the fork");
+    assert_eq!(reloaded.history.len(), 3);
+    assert!(matches!(
+        &reloaded.history[2],
+        HistoryItem::UserText(text) if soyo_core::media::has_media(text)
+    ));
 }
 
 #[tokio::test]

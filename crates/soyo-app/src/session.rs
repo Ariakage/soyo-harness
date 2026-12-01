@@ -432,6 +432,16 @@ pub async fn fork_at(
     prepared
 }
 
+/// Media snapshots and tool artifacts stay owned by the session that created
+/// them: OutputStore headers record the owning session id and reads compare it
+/// strictly, so a fork (fresh session id, verbatim history copy) would fail
+/// every run the moment history media is attached. Prefixes that reference
+/// media are refused up front instead of producing a session that cannot run;
+/// re-binding media ownership across sessions remains a future increment.
+const FORK_PREFIX_MEDIA_ERR: &str =
+    "fork prefix contains media snapshots owned by the source session; a fork \
+     cannot re-bind them yet, so every run in it would fail";
+
 /// Create a forked session from history the caller already loaded while
 /// holding the source session's exclusive lock. Used by the host when the
 /// source is its own tracked session (the prepared handle owns the lock).
@@ -442,6 +452,22 @@ pub async fn fork_from(
 ) -> Result<Prepared, Box<dyn std::error::Error>> {
     if !matches!(source.history.get(ordinal), Some(HistoryItem::UserText(_))) {
         return Err("fork boundary must address a user message".into());
+    }
+    for item in &source.history[..ordinal] {
+        match item {
+            // Exactly what makes later runs fail: user text with durable
+            // media markers, or a tool result whose host-written reference
+            // list is non-empty (any entry fails the load, valid or not).
+            HistoryItem::UserText(text)
+                if !soyo_core::media::text_references(text).is_empty() =>
+            {
+                return Err(FORK_PREFIX_MEDIA_ERR.into());
+            }
+            HistoryItem::ToolResult { result, .. } if !result.media_refs.is_empty() => {
+                return Err(FORK_PREFIX_MEDIA_ERR.into());
+            }
+            _ => {}
+        }
     }
     let profile = config
         .profiles
