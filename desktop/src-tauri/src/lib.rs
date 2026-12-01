@@ -68,6 +68,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         peripheral_commands::export_session,
         peripheral_commands::stage_attachments,
         peripheral_commands::stage_pasted_attachments,
+        peripheral_commands::discard_staged_attachments,
         peripheral_commands::get_user_name,
         peripheral_commands::get_desktop_prefs,
         peripheral_commands::update_desktop_prefs,
@@ -183,6 +184,7 @@ mod tests {
             "exportSession",
             "stageAttachments",
             "stagePastedAttachments",
+            "discardStagedAttachments",
             "getHelperStatus",
             "updateDesktopPrefs",
         ] {

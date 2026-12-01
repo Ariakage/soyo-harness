@@ -19,7 +19,13 @@ use crate::types::{
 use serde::Deserialize;
 use serde_json::json;
 use soyo_ipc::HelperClient;
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
+};
 use tauri::ipc::Channel;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
@@ -47,6 +53,62 @@ fn sanitize_paste_name(raw: &str, index: usize) -> String {
     }
 }
 
+/// Create the process-private paste root: a random name under the system temp
+/// directory with owner-only permissions (0700). On multi-user Linux hosts
+/// `/tmp` is world-shared, so a predictable `soyo-paste-<pid>` name would let
+/// another local user pre-create the directory (or a symlink) and read or
+/// replace pasted clipboard content; the random name plus 0700 keeps the
+/// directory invisible and unwritable to other users (review A-07).
+fn create_paste_dir() -> Result<PathBuf, DesktopError> {
+    let dir = tempfile::Builder::new()
+        .prefix("soyo-paste-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir())
+        .map_err(|err| {
+            DesktopError::new(
+                "attachment_io",
+                format!("Cannot create private paste directory: {err}"),
+            )
+        })?
+        // Persist for the process lifetime: staged files must remain readable
+        // by the helper until the submit consumes them; the directory itself
+        // is swept on shutdown.
+        .keep();
+    Ok(dir)
+}
+
+/// Write one pasted blob under the private paste directory. `tempfile`
+/// creates the file with `create_new` semantics (O_CREAT|O_EXCL — a
+/// pre-existing symlink at that exact name fails instead of being followed)
+/// and 0600 permissions; the random name middle keeps the path unguessable
+/// while the sanitized tail preserves the display name and the extension the
+/// helper uses for mime inference.
+fn write_paste_file(
+    dir: &Path,
+    item: &PastedAttachmentItem,
+    index: usize,
+) -> Result<PathBuf, DesktopError> {
+    let name = sanitize_paste_name(&item.name, index);
+    let mut file = tempfile::Builder::new()
+        .prefix("soyo-")
+        .suffix(&format!("-{name}"))
+        .permissions(std::fs::Permissions::from_mode(0o600))
+        .tempfile_in(dir)
+        .map_err(|err| {
+            DesktopError::new("attachment_io", format!("Cannot write pasted file: {err}"))
+        })?;
+    file.write_all(&item.data).map_err(|err| {
+        DesktopError::new("attachment_io", format!("Cannot write pasted file: {err}"))
+    })?;
+    let path = file.into_temp_path().keep().map_err(|err| {
+        DesktopError::new(
+            "attachment_io",
+            format!("Cannot persist pasted file: {err}"),
+        )
+    })?;
+    Ok(path)
+}
+
 /// Event channel used by streaming commands (kept for command-signature parity).
 pub enum StreamSink {
     Tauri(Channel<DesktopStreamEnvelope>),
@@ -62,12 +124,50 @@ fn is_disconnect_error(err: &DesktopError) -> bool {
 
 pub struct DesktopState {
     client: AsyncMutex<Option<Arc<HelperClient>>>,
+    /// Process-private root for paste-staged files, created lazily on the
+    /// first paste (random name, 0700) and swept on shutdown.
+    paste_dir: OnceLock<PathBuf>,
+    /// Paste-staged files awaiting submit or discard. Only paths in this
+    /// registry are ever removed from disk by cleanup, so file-picker
+    /// attachments chosen by the user are never touched.
+    paste_files: StdMutex<HashSet<PathBuf>>,
 }
 
 impl DesktopState {
     pub fn new() -> Self {
         Self {
             client: AsyncMutex::new(None),
+            paste_dir: OnceLock::new(),
+            paste_files: StdMutex::new(HashSet::new()),
+        }
+    }
+
+    /// Get (or lazily create) the process-private paste directory.
+    fn ensure_paste_dir(&self) -> Result<PathBuf, DesktopError> {
+        if let Some(existing) = self.paste_dir.get() {
+            return Ok(existing.clone());
+        }
+        let created = create_paste_dir()?;
+        if self.paste_dir.set(created.clone()).is_ok() {
+            Ok(created)
+        } else {
+            // Another concurrent paste won the race; share its directory.
+            Ok(self.paste_dir.get().cloned().unwrap_or(created))
+        }
+    }
+
+    /// Best-effort removal of registered paste files. Unregistered paths
+    /// (file-picker attachments) are ignored; an already-removed file only
+    /// means a previous cleanup won.
+    fn reap_paste_files(&self, paths: &[String]) {
+        let Ok(mut registered) = self.paste_files.lock() else {
+            return;
+        };
+        for raw in paths {
+            let path = PathBuf::from(raw);
+            if registered.remove(&path) {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 
@@ -230,6 +330,13 @@ impl DesktopState {
             && is_disconnect_error(err)
         {
             self.reset_client_if(&client).await;
+        }
+        if result.is_ok() {
+            // The submit consumed the staged attachments: drop the paste
+            // files so clipboard content does not linger in the temp
+            // directory (review A-07). Rejection paths keep the files.
+            let submitted: Vec<String> = attachments.iter().map(|item| item.path.clone()).collect();
+            self.reap_paste_files(&submitted);
         }
         result
     }
@@ -878,9 +985,18 @@ impl DesktopState {
             .await
     }
 
-    /// Materialize clipboard blobs to per-process temp files and stage them
+    /// Materialize clipboard blobs to files under a process-private random
+    /// temp directory (0700 directory, 0600 create-new files) and stage them
     /// through the normal path-based attachment pipeline. Written files are
-    /// removed when staging fails so rejected payloads do not linger.
+    /// removed when staging fails, after the submit that carries them, and
+    /// when a draft discards the attachment; the directory itself is swept on
+    /// shutdown (review A-07).
+    ///
+    /// Handing the clipboard bytes to the helper over IPC without a temp
+    /// file at all would remove the exposure window entirely; staging keeps
+    /// the path-based contract for now, and the file identity the helper
+    /// records at staging time is what makes a replaced file detectable at
+    /// submit.
     pub async fn stage_pasted_attachments(
         &self,
         items: Vec<PastedAttachmentItem>,
@@ -888,33 +1004,44 @@ impl DesktopState {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let dir = std::env::temp_dir().join(format!("soyo-paste-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|err| {
-            DesktopError::new(
-                "attachment_io",
-                format!("Cannot prepare paste directory: {err}"),
-            )
-        })?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+        let dir = self.ensure_paste_dir()?;
         let mut paths = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            let name = sanitize_paste_name(&item.name, index);
-            let path = dir.join(format!("{stamp}-{index}-{name}"));
-            std::fs::write(&path, &item.data).map_err(|err| {
-                DesktopError::new("attachment_io", format!("Cannot write pasted file: {err}"))
-            })?;
-            paths.push(path.to_string_lossy().into_owned());
+            let path = write_paste_file(&dir, item, index)?;
+            paths.push(path);
         }
-        let result = self.stage_attachments(paths.clone()).await;
-        if result.is_err() {
-            for path in &paths {
-                let _ = std::fs::remove_file(path);
+        let path_strings: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let result = self.stage_attachments(path_strings).await;
+        match &result {
+            Ok(dtos) => {
+                // The helper canonicalizes paths (`/var` → `/private/var` on
+                // macOS), so register the canonical DTO paths: submit-time
+                // cleanup must match exactly what the frontend echoes back.
+                let mut registered = self.paste_files.lock().map_err(|_| {
+                    DesktopError::new("state_lock", "paste file registry lock failed")
+                })?;
+                for dto in dtos {
+                    registered.insert(PathBuf::from(&dto.path));
+                }
+            }
+            Err(_) => {
+                for path in &paths {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
         result
+    }
+
+    /// Remove paste-staged files for attachments the composer discarded.
+    /// File-picker attachments never enter the paste registry, so their
+    /// source files stay wherever the user put them.
+    pub async fn discard_staged_attachments(&self, paths: Vec<String>) -> Result<(), DesktopError> {
+        self.reap_paste_files(&paths);
+        Ok(())
     }
 
     pub async fn fetch_attachment(
@@ -976,11 +1103,155 @@ impl DesktopState {
         if let Some(client) = client {
             client.detach().await;
         }
+        // Best-effort sweep so clipboard content never outlives the app,
+        // including drafts that were discarded without ever being submitted.
+        if let Some(dir) = self.paste_dir.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
 impl Default for DesktopState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use soyo_ipc::types::AttachmentTokenDto;
+
+    fn item(name: &str, data: &[u8]) -> PastedAttachmentItem {
+        PastedAttachmentItem {
+            name: name.into(),
+            data: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn paste_dir_is_random_private_and_reused() {
+        let state = DesktopState::new();
+        let dir = state.ensure_paste_dir().unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("soyo-paste-") && name.len() > "soyo-paste-".len(),
+            "paste dir must keep the soyo-paste- prefix plus a random tail: {name}"
+        );
+        assert_ne!(
+            name,
+            format!("soyo-paste-{}", std::process::id()),
+            "paste dir must not be the predictable soyo-paste-<pid> path"
+        );
+        let meta = std::fs::metadata(&dir).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        // The per-process directory is created once and reused afterwards.
+        assert_eq!(state.ensure_paste_dir().unwrap(), dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_files_are_owner_only_and_keep_their_extension() {
+        let state = DesktopState::new();
+        let dir = state.ensure_paste_dir().unwrap();
+        let path = write_paste_file(&dir, &item("Screenshot.png", &[1, 2, 3]), 0).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("soyo-"), "unexpected file prefix: {name}");
+        assert!(
+            name.ends_with("-Screenshot.png"),
+            "display name and extension must survive: {name}"
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), vec![1, 2, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_paste_names_do_not_collide() {
+        let dir = tempfile::Builder::new()
+            .prefix("soyo-paste-test-")
+            .tempdir()
+            .unwrap();
+        let first = write_paste_file(dir.path(), &item("same.png", &[1]), 0).unwrap();
+        let second = write_paste_file(dir.path(), &item("same.png", &[1]), 0).unwrap();
+        assert_ne!(first, second, "create-new semantics must yield fresh names");
+    }
+
+    #[test]
+    fn sanitize_falls_back_to_a_bounded_name() {
+        assert_eq!(sanitize_paste_name("", 3), "pasted-3.bin");
+        // Path separators are dropped and leading dots trimmed.
+        assert_eq!(sanitize_paste_name("../../etc/passwd", 0), "etcpasswd");
+        let long: String = "a".repeat(300);
+        assert_eq!(sanitize_paste_name(&long, 0).len(), 80);
+    }
+
+    #[test]
+    fn reap_removes_only_registered_paste_files() {
+        let state = DesktopState::new();
+        let dir = state.ensure_paste_dir().unwrap();
+        let staged = write_paste_file(&dir, &item("staged.png", &[1]), 0).unwrap();
+        let pending = write_paste_file(&dir, &item("pending.png", &[2]), 1).unwrap();
+        let picked = dir.join("picker.txt");
+        std::fs::write(&picked, b"chosen by the user").unwrap();
+        state.paste_files.lock().unwrap().insert(staged.clone());
+        state.paste_files.lock().unwrap().insert(pending.clone());
+
+        state.reap_paste_files(&[
+            staged.to_string_lossy().into_owned(),
+            picked.to_string_lossy().into_owned(),
+        ]);
+
+        assert!(!staged.exists(), "submitted paste file must be removed");
+        assert!(pending.exists(), "unsubmitted paste file must remain");
+        assert!(
+            picked.exists(),
+            "file-picker attachments must never be touched"
+        );
+        assert_eq!(state.paste_files.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_paths_from_helper_match_the_paste_registry() {
+        let state = DesktopState::new();
+        let dir = state.ensure_paste_dir().unwrap();
+        let staged = write_paste_file(&dir, &item("staged.png", &[1]), 0).unwrap();
+        // stage_attachments returns a canonical path; the composer echoes that
+        // DTO back on submit, so a symlinked TMPDIR must still clean the file.
+        let canonical = std::fs::canonicalize(&staged).unwrap();
+        let submit_token = AttachmentTokenDto {
+            token: "@pasted".into(),
+            path: canonical.to_string_lossy().into_owned(),
+        };
+        state
+            .paste_files
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(&submit_token.path));
+        let submitted: Vec<String> = [submit_token.clone()]
+            .iter()
+            .map(|attachment| attachment.path.clone())
+            .collect();
+        state.reap_paste_files(&submitted);
+        assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_sweeps_the_paste_directory() {
+        let state = DesktopState::new();
+        let dir = state.ensure_paste_dir().unwrap();
+        let path = write_paste_file(&dir, &item("left.png", &[9]), 0).unwrap();
+        assert!(path.exists());
+
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(state.shutdown());
+
+        assert!(!path.exists(), "shutdown must sweep lingering paste files");
+        assert!(!dir.exists(), "shutdown must remove the paste directory");
     }
 }

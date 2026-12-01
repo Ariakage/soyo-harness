@@ -1073,10 +1073,20 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    removeStagedAttachment: (id) =>
+    removeStagedAttachment: (id) => {
+      const removed = get().stagedAttachments.find((a) => a.id === id);
+      if (removed) {
+        // Discarded drafts must not leave pasted clipboard bytes on disk;
+        // file-picker attachments are not in the paste registry and are
+        // ignored by the desktop cleanup.
+        void commands
+          .discardStagedAttachments([removed.path])
+          .catch(() => {});
+      }
       set((state) => ({
         stagedAttachments: state.stagedAttachments.filter((a) => a.id !== id),
-      })),
+      }));
+    },
 
     submitPrompt: async (prompt, attachments = []) => {
       const trimmed = prompt.trim();

@@ -345,6 +345,17 @@ pub async fn stage_pasted_attachments(
 ) -> Result<Vec<StagedAttachmentDto>, DesktopError> {
     state.stage_pasted_attachments(items).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_staged_attachments(
+    state: State<'_, DesktopState>,
+    paths: Vec<String>,
+) -> Result<(), DesktopError> {
+    // Paste-staged files under the private temp directory are removed;
+    // file-picker attachments are not in the paste registry and are ignored.
+    state.discard_staged_attachments(paths).await
+}
 #[tauri::command]
 #[specta::specta]
 pub async fn get_user_name(state: State<'_, DesktopState>) -> Result<Option<String>, DesktopError> {

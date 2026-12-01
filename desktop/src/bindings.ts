@@ -54,6 +54,7 @@ export const commands = {
 	exportSession: (sessionId: string | null, targetPath: string, format: ExportFormatDto, scope: ExportScopeDto, includeTools: boolean) => typedError<ExportResultDto, DesktopError>(__TAURI_INVOKE("export_session", { sessionId, targetPath, format, scope, includeTools })),
 	stageAttachments: (paths: string[]) => typedError<StagedAttachmentDto[], DesktopError>(__TAURI_INVOKE("stage_attachments", { paths })),
 	stagePastedAttachments: (items: PastedAttachmentItem[]) => typedError<StagedAttachmentDto[], DesktopError>(__TAURI_INVOKE("stage_pasted_attachments", { items })),
+	discardStagedAttachments: (paths: string[]) => typedError<null, DesktopError>(__TAURI_INVOKE("discard_staged_attachments", { paths })),
 	getUserName: () => typedError<string | null, DesktopError>(__TAURI_INVOKE("get_user_name")),
 	getDesktopPrefs: () => typedError<DesktopPrefsDto_Serialize, DesktopError>(__TAURI_INVOKE("get_desktop_prefs")),
 	updateDesktopPrefs: (params: UpdateDesktopPrefsParams_Deserialize) => typedError<DesktopPrefsDto_Serialize, DesktopError>(__TAURI_INVOKE("update_desktop_prefs", { params })),

@@ -23,6 +23,8 @@ uuid = { version = "=1.29.0", features = ["v7", "serde"] }
 sha2 = "=0.11.1"
 base64 = "=0.22.1"
 tauri-plugin-dialog = "=2.8.4"
+# Paste-staged clipboard blobs land in a process-private temp directory
+# created with tempfile's random-name, create-new semantics (review A-07).
+tempfile = "=3.27.0"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
