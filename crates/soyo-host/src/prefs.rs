@@ -165,6 +165,7 @@ pub async fn update_desktop_prefs(
     reduce_motion: Option<bool>,
     inspector_open: Option<bool>,
     recent_workspaces: Option<Vec<String>>,
+    locale: Option<String>,
 ) -> Result<DesktopPrefsDto, DesktopError> {
     run_prefs_blocking(move || {
         let mut prefs = load_desktop_prefs();
@@ -216,6 +217,17 @@ pub async fn update_desktop_prefs(
         }
         if let Some(open) = inspector_open {
             prefs.inspector_open = Some(open);
+        }
+        if let Some(locale) = locale {
+            match locale.as_str() {
+                "en-US" | "zh-CN" | "zh-TW" => prefs.locale = Some(locale),
+                _ => {
+                    return Err(DesktopError::new(
+                        "invalid_args",
+                        "Locale must be 'en-US', 'zh-CN', or 'zh-TW'",
+                    ));
+                }
+            }
         }
         save_desktop_prefs(&prefs)?;
         Ok(prefs)

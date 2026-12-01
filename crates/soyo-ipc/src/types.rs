@@ -1155,6 +1155,9 @@ pub struct DesktopPrefsDto {
     /// Recently used workspace directories, most recent first (absolute paths).
     #[serde(default)]
     pub recent_workspaces: Vec<String>,
+    /// Preferred UI language (`"en-US"` | `"zh-CN"` | `"zh-TW"`).
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

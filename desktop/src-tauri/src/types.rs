@@ -23,4 +23,5 @@ pub struct UpdateDesktopPrefsParams {
     pub reduce_motion: Option<bool>,
     pub inspector_open: Option<bool>,
     pub recent_workspaces: Option<Vec<String>>,
+    pub locale: Option<String>,
 }

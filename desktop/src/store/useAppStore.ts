@@ -254,6 +254,12 @@ function normalizeThemePref(raw: string | null | undefined): ThemePreference {
   return raw && VALID_THEMES.has(raw) ? (raw as ThemePreference) : "system";
 }
 
+function normalizeLocale(raw: string | null | undefined): LocaleId {
+  return raw === "zh-CN" || raw === "zh-TW" || raw === "en-US"
+    ? raw
+    : DEFAULT_LOCALE;
+}
+
 function normalizeFontSize(raw: number | null | undefined): ConversationFontSize {
   return raw === 13 || raw === 14 || raw === 16 ? raw : 14;
 }
@@ -592,6 +598,7 @@ export const useAppStore = create<AppState>((set, get) => {
     reduce_motion?: boolean;
     inspector_open?: boolean;
     recent_workspaces?: string[];
+    locale?: string;
   }) => {
     void commands
       .updateDesktopPrefs({
@@ -601,6 +608,7 @@ export const useAppStore = create<AppState>((set, get) => {
         reduce_motion: patch.reduce_motion ?? null,
         inspector_open: patch.inspector_open ?? null,
         recent_workspaces: patch.recent_workspaces ?? null,
+        locale: patch.locale ?? null,
       })
       .catch(() => {});
   };
@@ -826,6 +834,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextFontSize = normalizeFontSize(prefs?.font_size);
         const nextConvFont = normalizeConversationFont(prefs?.conversation_font);
         const nextReduceMotion = prefs?.reduce_motion ?? false;
+        const nextLocale = normalizeLocale(prefs?.locale);
         applyAppearanceToDom({
           theme: nextTheme,
           resolvedTheme: nextResolved,
@@ -854,8 +863,12 @@ export const useAppStore = create<AppState>((set, get) => {
           recentWorkspaces: Array.isArray(prefs?.recent_workspaces)
             ? prefs.recent_workspaces
             : [],
+          locale: nextLocale,
           helperReconnecting: false,
         };
+        if (typeof document !== "undefined") {
+          document.documentElement.lang = nextLocale;
+        }
         if (bootRes.status === "ok") {
           updates.bootstrap = bootRes.data;
           updates.workMode = bootRes.data.work_mode;
@@ -1355,6 +1368,7 @@ export const useAppStore = create<AppState>((set, get) => {
         document.documentElement.lang = locale;
       }
       set({ locale });
+      persistPrefs({ locale });
     },
 
     setNickname: async (nickname) => {

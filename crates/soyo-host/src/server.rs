@@ -1420,6 +1420,7 @@ async fn dispatch(
                     reduce_motion,
                     inspector_open,
                     recent_workspaces,
+                    param_opt_str(&params, "locale").map(str::to_owned),
                 )
                 .await
             };
