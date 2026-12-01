@@ -2757,6 +2757,14 @@ impl HostService {
                 return Err(error);
             }
         };
+        // A fork continues the source conversation, so it opens at the source
+        // slot's permission level — e.g. the Manual Approval the user raised
+        // for this session — instead of silently dropping to the helper
+        // default. An untracked source has no slot and keeps the default.
+        let inherited_permissions = held
+            .as_ref()
+            .map(|slot| slot.permissions_mode)
+            .unwrap_or(cfg.permissions_mode);
         // The fork is durable; releasing the source now is safe and lets a
         // later resume observe it exactly as before.
         drop(held);
@@ -2774,7 +2782,7 @@ impl HostService {
                     active_run_id: None,
                     last_usage: None,
                     owner_conn_id: Some(conn_id),
-                    permissions_mode: cfg.permissions_mode,
+                    permissions_mode: inherited_permissions,
                     release_after_run: false,
                 },
             );

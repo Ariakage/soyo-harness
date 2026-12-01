@@ -2753,4 +2753,63 @@ enabled = true
                 .is_empty()
         );
     }
+
+    #[tokio::test]
+    async fn fork_session_at_inherits_the_source_permission_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = test_config(root.path());
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(ScriptedModel {
+                chunks: vec!["answer".into()],
+                thinking: None,
+                delay_ms: 0,
+            })
+        }));
+
+        // Owned by a second connection so raising the session's permission
+        // mode does not also rewrite the helper-wide default.
+        let source = state.new_session_for(1, None, None).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 1,
+                },
+                SubmitPromptParams {
+                    prompt: "first prompt".into(),
+                    session_id: Some(source.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx),
+            )
+            .await
+            .unwrap();
+        drain_completed(&mut rx).await;
+
+        state
+            .set_permission_mode_for(
+                1,
+                Some(source.id.as_str()),
+                soyo_ipc::types::PermissionModeDto::Manual,
+            )
+            .await
+            .unwrap();
+
+        let forked = state
+            .fork_session_at_for(
+                1,
+                &ForkSessionAtDto {
+                    session_id: source.id.clone(),
+                    ordinal: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            forked.bootstrap.permission_mode,
+            soyo_ipc::types::PermissionModeDto::Manual,
+            "the fork must not fall back to the helper default"
+        );
+    }
 }
