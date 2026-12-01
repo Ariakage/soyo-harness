@@ -320,9 +320,27 @@ fn provider_semantic(
             }
             Ok(Some(HistoryItem::ToolCall(ToolCall {
                 call_id: string(value, "call_id")?.into(),
-                name: string(value, "name")?.into(),
+                name: crate::provider::host_tool_name(string(value, "name")?).into_owned(),
                 arguments: arguments.into(),
             })))
+        }
+        (ModelProtocol::Responses, "web_search_call") => {
+            completed(value)?;
+            if string(value, "id")?.is_empty() {
+                return Err(error(
+                    "invalid_history",
+                    "Response web search call has no ID",
+                ));
+            }
+            if let Some(action) = value.get("action").filter(|value| !value.is_null())
+                && !action.is_object()
+            {
+                return Err(error(
+                    "invalid_history",
+                    "Response web search action is invalid",
+                ));
+            }
+            Ok(None)
         }
         (ModelProtocol::AnthropicMessages, "text") => Ok(Some(HistoryItem::AssistantText(
             string(value, "text")?.into(),
@@ -337,6 +355,37 @@ fn provider_semantic(
                 name: string(value, "name")?.into(),
                 arguments: input.to_string(),
             })))
+        }
+        (ModelProtocol::AnthropicMessages, "server_tool_use") => {
+            if string(value, "name")? != crate::provider::WEB_SEARCH_TOOL {
+                return Err(error(
+                    "invalid_history",
+                    "Anthropic server tool is unsupported",
+                ));
+            }
+            if string(value, "id")?.is_empty() || !value.get("input").is_some_and(Value::is_object)
+            {
+                return Err(error(
+                    "invalid_history",
+                    "Anthropic server tool use is incomplete",
+                ));
+            }
+            Ok(None)
+        }
+        (ModelProtocol::AnthropicMessages, "web_search_tool_result") => {
+            if string(value, "tool_use_id")?.is_empty() {
+                return Err(error(
+                    "invalid_history",
+                    "Anthropic web search result has no tool use ID",
+                ));
+            }
+            match value.get("content") {
+                Some(Value::Array(_)) | Some(Value::Object(_)) => Ok(None),
+                _ => Err(error(
+                    "invalid_history",
+                    "Anthropic web search result content is invalid",
+                )),
+            }
         }
         (ModelProtocol::AnthropicMessages, "thinking") => {
             string(value, "thinking")?;

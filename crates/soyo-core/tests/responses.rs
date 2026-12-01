@@ -1084,3 +1084,256 @@ async fn multiple_function_calls_preserve_order_and_each_call_id()
     assert_eq!(output_ids, ["first", "second"]);
     Ok(())
 }
+
+fn fixture_tool(name: &str) -> ToolDefinition {
+    ToolDefinition {
+        name: name.into(),
+        description: "fixture tool".into(),
+        input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+        examples: Vec::new(),
+    }
+}
+
+fn completed(output: Vec<Value>) -> String {
+    json!({
+        "status":"completed",
+        "output":output,
+        "usage":{"input_tokens":12,"output_tokens":4}
+    })
+    .to_string()
+}
+
+fn web_search_item() -> Value {
+    json!({"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"rust"}})
+}
+
+fn answer_with_citation() -> Value {
+    json!({
+        "type":"message",
+        "id":"msg_1",
+        "status":"completed",
+        "role":"assistant",
+        "content":[{
+            "type":"output_text",
+            "text":"Rust is a language.",
+            "annotations":[{"type":"url_citation","url":"https://www.rust-lang.org/","title":"Rust","start_index":0,"end_index":4}]
+        }]
+    })
+}
+
+#[tokio::test]
+async fn native_web_search_declaration_suppresses_the_host_endpoint_tool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (url, requests) =
+        fixture::server(vec![("application/json", completed(vec![message("ok")]))])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(false),
+        ResponsesCompatibility::default(),
+    )
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    assert_eq!(tools[0]["type"], "web_search");
+    assert_eq!(tools[0].get("name"), None);
+    assert!(tools.iter().any(|tool| tool["name"] == "read_file"));
+    assert!(
+        !tools.iter().any(|tool| tool["name"] == "web_search"),
+        "host endpoint search must be suppressed when native search is declared"
+    );
+
+    let (url, requests) =
+        fixture::server(vec![("application/json", completed(vec![message("ok")]))])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(false),
+        ResponsesCompatibility::default(),
+    );
+    let mut req = request();
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    assert_eq!(body["tools"][0]["name"], "web_search_endpoint");
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_web_search_results_are_preserved_and_replayed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let search = web_search_item();
+    let answer = answer_with_citation();
+    let (url, requests) = fixture::server(vec![
+        ("application/json", completed(vec![search, answer])),
+        ("application/json", completed(vec![message("done")])),
+    ])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(false),
+        ResponsesCompatibility::default(),
+    )
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    let (items, _, _) = collect(&model, &req).await?;
+    assert!(items.iter().any(
+        |item| matches!(item, HistoryItem::AssistantText(text) if text == "Rust is a language.")
+    ));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, HistoryItem::ToolCall(_))),
+        "provider-executed search must not create a host tool call"
+    );
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. } if value["type"] == "web_search_call"
+    )));
+    let message_item = items
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::ProviderItem { value, .. } if value["type"] == "message" => Some(value),
+            _ => None,
+        })
+        .ok_or("missing raw message item")?;
+    assert_eq!(
+        message_item["content"][0]["annotations"][0]["url"],
+        "https://www.rust-lang.org/"
+    );
+    requests.recv_timeout(Duration::from_secs(1))?;
+
+    let mut replay = request();
+    replay.history = items;
+    replay
+        .history
+        .push(HistoryItem::UserText("continue".into()));
+    replay.tools.push(fixture_tool("read_file"));
+    collect(&model, &replay).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let input = body["input"].as_array().ok_or("missing input")?;
+    assert!(
+        input
+            .iter()
+            .any(|item| item["type"] == "web_search_call" && item["id"] == "ws_1")
+    );
+    let replayed_message = input
+        .iter()
+        .find(|item| item["type"] == "message" && item["id"] == "msg_1")
+        .ok_or("missing replayed message item")?;
+    assert_eq!(
+        replayed_message["content"][0]["annotations"][0]["title"],
+        "Rust"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn streamed_native_web_search_events_are_accepted() -> Result<(), Box<dyn std::error::Error>>
+{
+    let search = web_search_item();
+    let answer = answer_with_citation();
+    let body = fixture::sse(&[
+        event(
+            "response.output_item.added",
+            json!({"output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"in_progress","action":{"type":"search","query":"rust"}}}),
+        ),
+        event(
+            "response.web_search_call.searching",
+            json!({"output_index":0,"item_id":"ws_1"}),
+        ),
+        event(
+            "response.web_search_call.completed",
+            json!({"output_index":0,"item_id":"ws_1"}),
+        ),
+        event(
+            "response.output_item.done",
+            json!({"output_index":0,"item":search.clone()}),
+        ),
+        event(
+            "response.output_text.delta",
+            json!({"output_index":1,"content_index":0,"item_id":"msg_1","delta":"Rust is a language."}),
+        ),
+        event(
+            "response.output_text.annotation.added",
+            json!({"output_index":1,"content_index":0,"item_id":"msg_1","annotation_index":0,"annotation":{"type":"url_citation","url":"https://www.rust-lang.org/","title":"Rust","start_index":0,"end_index":4}}),
+        ),
+        done(vec![search, answer]),
+    ]);
+    let (url, _) = fixture::server(vec![("text/event-stream", body)])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(true),
+        ResponsesCompatibility::default(),
+    )
+    .with_native_web_search(true);
+    let (items, _, text) = collect(&model, &request()).await?;
+    assert_eq!(text, "Rust is a language.");
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, HistoryItem::ToolCall(_)))
+    );
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. } if value["type"] == "web_search_call"
+    )));
+    Ok(())
+}
+
+#[tokio::test]
+async fn endpoint_web_search_alias_round_trips_through_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let call = completed(vec![call_item(
+        "call_1",
+        "web_search_endpoint",
+        "{\"query\":\"rust\"}",
+    )]);
+    let follow = completed(vec![message("done")]);
+    let (url, requests) = fixture::server(vec![
+        ("application/json", call),
+        ("application/json", follow),
+    ])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(false),
+        ResponsesCompatibility::default(),
+    );
+    let mut req = request();
+    req.tools.push(fixture_tool("web_search"));
+    let (items, _, _) = collect(&model, &req).await?;
+    let call = items
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .ok_or("missing tool call")?;
+    assert_eq!(call.name, "web_search");
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    assert_eq!(body["tools"][0]["name"], "web_search_endpoint");
+
+    let mut replay = request();
+    replay.history = items;
+    replay.history.push(HistoryItem::ToolResult {
+        call_id: "call_1".into(),
+        result: ToolResult {
+            ok: true,
+            data: Some(json!({"ok":true})),
+            error: None,
+            truncated: false,
+            media_refs: Vec::new(),
+        },
+    });
+    replay.tools.push(fixture_tool("web_search"));
+    collect(&model, &replay).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let wire_call = body["input"]
+        .as_array()
+        .and_then(|input| input.iter().find(|item| item["type"] == "function_call"))
+        .ok_or("missing replayed function call")?;
+    assert_eq!(wire_call["name"], "web_search_endpoint");
+    Ok(())
+}

@@ -42,11 +42,21 @@ profile 明确选择 strict 时，无法在不改变工具语义的情况下转�
 
 ## Anthropic Messages
 
-`provider::anthropic::AnthropicModel` 支持已选 `2026-10-21` 与 `2023-06-01` 两个版本的文本／本地工具子集，发送明确的版本头，不发送 `temperature`、`top_p` 或 `top_k`。默认仅当配置 `thinking_effort` 时附带 `output_config.effort`，不主动发送显式 `thinking` 参数，遇到 `max_tokens` 截断时按 `LimitReached` 收口而不自动续写。流式与完整响应均保留签名 thinking、redacted thinking 和原始内容块；thinking 不作为普通回答显示。
+`provider::anthropic::AnthropicModel` 支持已选 `2026-10-21` 与 `2023-06-01` 两个版本的文本／本地工具子集（官方端点另有下文所述的原生 web 搜索），发送明确的版本头，不发送 `temperature`、`top_p` 或 `top_k`。默认仅当配置 `thinking_effort` 时附带 `output_config.effort`，不主动发送显式 `thinking` 参数，遇到 `max_tokens` 截断时按 `LimitReached` 收口而不自动续写。流式与完整响应均保留签名 thinking、redacted thinking 和原始内容块；thinking 不作为普通回答显示。
 
 Prompt Caching 默认关闭以保持与兼容端点（例如 DeepSeek Anthropic 兼容服务）的互操作性；通过 `[profiles.<name>].prompt_cache = true` 或 CLI `--anthropic-prompt-cache` 显式开启后，适配器会在不超过 4 个 `ephemeral` 断点上限内依次标注静态 `system`、末尾工具定义以及至多 2 处滚动历史消息断点。若面对 Anthropic 官方端点（`api_version = "2026-10-21"`）需一次性启用全套官方特性，可在 profile 中设置 `anthropic_official_provider = true`（兼容 `anthropic_offical_provider` 别名）：系统将自动开启 Prompt Caching、随请求发送 `thinking: {"type": "adaptive", "display": "summarized"}`（可与 `thinking_effort` 的 `output_config.effort` 并存），并在执行期仅遇到纯文本／thinking 被 `max_tokens` 截断时，于同一 `Run` 预算内通过末尾追加 `user` 续写消息（不使用已废弃的 assistant prefill）最多自动续写 3 次；遇到不完整工具调用、Review/Compaction 请求或超过 3 次仍达 `max_tokens` 时继续返回 `output_limit`／`LimitReached`。
 
 工具输入分片在内容块和消息完成后才形成调用。多个工具结果合并到紧随调用的 user 消息中，并分别关联 `tool_use_id`；截断、拒绝、签名缺失、未完成流与不支持的内容不会被视为成功。
+
+## Provider 原生 web 搜索
+
+D-122／D-123 的 provider 原生搜索由各协议适配器按 `[web] enabled` 与 `[web.search].mode` 声明，只用于 Execution 请求：
+
+- `openai-chat-completions` 不支持原生搜索；宿主 endpoint 工具在线上声明为 `web_search_endpoint`，解析与历史重放恢复为 `web_search`。
+- `openai-responses` 可声明 builtin `{"type":"web_search"}`。响应中的 `web_search_call` output item 与文本 `url_citation` 注解原样保存并在后续请求重放；`response.web_search_call.*` 与 `response.output_text.annotation.added` 流事件被接受。启用原生搜索时抑制宿主 endpoint 工具，端点工具在线上仍为 `web_search_endpoint`。
+- `anthropic-messages` 仅当 `anthropic_official_provider = true` 时声明 server-side `web_search_20250305`。响应中的 `server_tool_use`、`web_search_tool_result`（结果或错误）和文本 `citations_delta` 被保留并重放；已有可见文本时 `pause_turn` 作为本轮结束原因接受（不实现无文本续写）。原生搜索启用时抑制宿主 endpoint 工具；endpoint 模式保持 `web_search` 名称。
+
+原生搜索由 provider 执行，宿主不派发本地工具调用，也不经过宿主 web broker 的 DNS／私网／origin 防护；这些防护继续约束 `fetch_url` 与 endpoint 搜索。模式、回退顺序和费用边界见[配置](configuration.md#web-搜索来源websearch)。
 
 ## Profile 与独立核查
 

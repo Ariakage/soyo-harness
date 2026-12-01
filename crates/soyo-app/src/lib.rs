@@ -260,6 +260,18 @@ pub(crate) fn model(
         strict_tools: p.strict_tools,
         stream: p.stream,
     };
+    // Provider-native search is declared only when web access is enabled and
+    // the selected mode resolves to the native source for this profile's
+    // protocol. Compatible endpoints keep the host endpoint fallback instead.
+    let native_web_search = matches!(
+        config
+            .web
+            .search_source(soyo_core::web::native_search_supported(
+                p.protocol,
+                p.anthropic_official_provider,
+            )),
+        Some(soyo_core::web::WebSearchSource::Native)
+    );
     Ok(match p.protocol {
         Protocol::ChatCompletions => Arc::new(ChatModel::new(
             t,
@@ -269,13 +281,16 @@ pub(crate) fn model(
                 omit_stream_usage: p.omit_stream_usage,
             },
         )),
-        Protocol::Responses => Arc::new(ResponsesModel::new(
-            t,
-            settings,
-            ResponsesCompatibility {
-                omit_reasoning_include: p.omit_reasoning_include,
-            },
-        )),
+        Protocol::Responses => Arc::new(
+            ResponsesModel::new(
+                t,
+                settings,
+                ResponsesCompatibility {
+                    omit_reasoning_include: p.omit_reasoning_include,
+                },
+            )
+            .with_native_web_search(native_web_search),
+        ),
         Protocol::AnthropicMessages => Arc::new(
             AnthropicModel::new(
                 t,
@@ -287,7 +302,8 @@ pub(crate) fn model(
                 },
             )
             .with_prompt_cache(anthropic_prompt_cache || p.anthropic_official_provider)
-            .with_official_provider(p.anthropic_official_provider),
+            .with_official_provider(p.anthropic_official_provider)
+            .with_native_web_search(native_web_search),
         ),
     })
 }
@@ -666,7 +682,11 @@ pub fn build_runtime_with_health(
         runtime = runtime.with_output_store(outputs)?;
     }
     if config.web.enabled {
-        runtime = runtime.with_web(config.web.clone())?;
+        let native_supported = soyo_core::web::native_search_supported(
+            selected.protocol,
+            selected.anthropic_official_provider,
+        );
+        runtime = runtime.with_web_native(config.web.clone(), native_supported)?;
     }
     let memory_root = config.memory_root()?;
     let memory = Arc::new(soyo_core::global_memory::GlobalMemoryStore::open(

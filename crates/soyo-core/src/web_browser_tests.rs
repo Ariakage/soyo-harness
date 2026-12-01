@@ -22,7 +22,7 @@ use crate::{
         exec::ExecConfig,
         read::{ReadLimits, ReadTools},
     },
-    web::{WebRuntime, WebSearchSettings, WebSettings},
+    web::{WebRuntime, WebSearchSettings, WebSearchSource, WebSettings},
 };
 use serde_json::json;
 use std::{
@@ -364,6 +364,7 @@ async fn exact_tool_surface_and_plan_read_only_filtering() {
             search: Some(WebSearchSettings {
                 endpoint: "https://example.com/search".into(),
                 max_results: 5,
+                ..WebSearchSettings::default()
             }),
             ..web_settings("https://example.com")
         },
@@ -420,6 +421,31 @@ async fn web_search_is_registered_only_with_an_explicit_endpoint() {
     let run = run(WorkMode::Work, PermissionMode::Auto);
     let (dispatcher, _) = dispatcher(temp.path(), &run, None).await.unwrap();
     register_web(&dispatcher, web_settings("https://example.com"), None).unwrap();
+    let names = dispatcher
+        .definitions(WorkMode::Work)
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"fetch_url".to_string()));
+    assert!(!names.contains(&"web_search".to_string()));
+}
+
+#[tokio::test]
+async fn native_search_source_keeps_only_the_host_fetch_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = run(WorkMode::Work, PermissionMode::Auto);
+    let (dispatcher, _) = dispatcher(temp.path(), &run, None).await.unwrap();
+    let settings = WebSettings {
+        search: Some(WebSearchSettings {
+            endpoint: "https://example.com/search".into(),
+            max_results: 5,
+            ..WebSearchSettings::default()
+        }),
+        ..web_settings("https://example.com")
+    };
+    let runtime = Arc::new(WebRuntime::new(settings, None).unwrap());
+    crate::web::register_tools_for(&runtime, &dispatcher, Some(WebSearchSource::Native)).unwrap();
     let names = dispatcher
         .definitions(WorkMode::Work)
         .unwrap()
@@ -1058,6 +1084,7 @@ async fn long_search_projection_keeps_only_result_metadata() {
             search: Some(WebSearchSettings {
                 endpoint: format!("http://127.0.0.1:{port}/search"),
                 max_results: 5,
+                ..WebSearchSettings::default()
             }),
             ..web_settings(&format!("http://127.0.0.1:{port}"))
         },
@@ -1420,6 +1447,7 @@ async fn explicit_search_endpoint_returns_untrusted_results() {
         search: Some(WebSearchSettings {
             endpoint: format!("http://127.0.0.1:{port}/search"),
             max_results: 3,
+            ..WebSearchSettings::default()
         }),
         ..web_settings(&format!("http://127.0.0.1:{port}"))
     };

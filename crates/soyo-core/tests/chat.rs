@@ -1253,3 +1253,85 @@ async fn sqlite_rejects_secret_bearing_chat_reasoning_without_partial_history_wr
     );
     Ok(())
 }
+
+fn fixture_tool(name: &str) -> ToolDefinition {
+    ToolDefinition {
+        name: name.into(),
+        description: "fixture tool".into(),
+        input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+        examples: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn endpoint_web_search_alias_round_trips_through_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let call = json!({
+        "choices":[{
+            "index":0,
+            "message":{
+                "role":"assistant",
+                "content":null,
+                "tool_calls":[{"id":"call_1","type":"function","function":{"name":"web_search_endpoint","arguments":"{\"query\":\"rust\"}"}}]
+            },
+            "finish_reason":"tool_calls"
+        }],
+        "usage":{"prompt_tokens":12,"completion_tokens":4}
+    })
+    .to_string();
+    let follow = json!({
+        "choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":12,"completion_tokens":4}
+    })
+    .to_string();
+    let (url, requests) = fixture::server(vec![
+        ("application/json", call),
+        ("application/json", follow),
+    ])?;
+    let model = ChatModel::new(
+        transport(url)?,
+        settings(false),
+        ChatCompatibility::default(),
+    );
+    let mut req = request();
+    req.tools.push(fixture_tool("web_search"));
+    let (items, _, _) = collect(&model, &req).await?;
+    let call = items
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .ok_or("missing tool call")?;
+    assert_eq!(call.name, "web_search");
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    assert_eq!(body["tools"][0]["function"]["name"], "web_search_endpoint");
+
+    let mut replay = request();
+    replay.history = items;
+    replay.history.push(HistoryItem::ToolResult {
+        call_id: "call_1".into(),
+        result: ToolResult {
+            ok: true,
+            data: Some(json!({"ok":true})),
+            error: None,
+            truncated: false,
+            media_refs: Vec::new(),
+        },
+    });
+    replay.tools.push(fixture_tool("web_search"));
+    collect(&model, &replay).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let wire_call = body["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages.iter().find_map(|message| {
+                message["tool_calls"]
+                    .as_array()
+                    .and_then(|calls| calls.first())
+            })
+        })
+        .ok_or("missing replayed tool call")?;
+    assert_eq!(wire_call["function"]["name"], "web_search_endpoint");
+    Ok(())
+}

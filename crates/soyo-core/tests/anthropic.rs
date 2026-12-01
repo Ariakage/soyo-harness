@@ -1513,3 +1513,238 @@ async fn many_large_deltas_accumulate_without_quadratic_copies()
     );
     Ok(())
 }
+
+fn fixture_tool(name: &str) -> ToolDefinition {
+    ToolDefinition {
+        name: name.into(),
+        description: "fixture tool".into(),
+        input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+        examples: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn native_web_search_is_declared_only_for_the_official_provider()
+-> Result<(), Box<dyn std::error::Error>> {
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "web_search");
+    assert!(tools[0].get("input_schema").is_some());
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["type"] != "web_search_20250305")
+    );
+
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    let native = tools
+        .iter()
+        .find(|tool| tool["type"] == "web_search_20250305")
+        .ok_or("missing native web search tool")?;
+    assert_eq!(native["name"], "web_search");
+    assert!(tools.iter().any(|tool| tool["name"] == "read_file"));
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["name"] == "web_search" && tool.get("input_schema").is_some()),
+        "host endpoint search must be suppressed when native search is declared"
+    );
+
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut req = request();
+    req.purpose = ModelPurpose::Review;
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    assert!(
+        body.get("tools").is_none(),
+        "review requests declare no tools"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_web_search_results_are_replayed_with_sources()
+-> Result<(), Box<dyn std::error::Error>> {
+    let native = json!({
+        "role":"assistant",
+        "stop_reason":"end_turn",
+        "content":[
+            {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}},
+            {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[
+                {"type":"web_search_result","title":"Rust","url":"https://www.rust-lang.org/","page_age":"1 day ago","encrypted_content":"opaque"}
+            ]},
+            {"type":"text","text":"Rust is a language.","citations":[
+                {"type":"web_search_result_location","url":"https://www.rust-lang.org/","title":"Rust","encrypted_index":"idx","cited_text":"Rust"}
+            ]}
+        ]
+    })
+    .to_string();
+    let follow_up = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}).to_string();
+    let (url, requests) = fixture::server(vec![
+        ("application/json", native),
+        ("application/json", follow_up),
+    ])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    let (items, _, _) = collect(&model, &req).await?;
+    assert!(items.iter().any(
+        |item| matches!(item, HistoryItem::AssistantText(text) if text == "Rust is a language.")
+    ));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, HistoryItem::ToolCall(_))),
+        "provider-executed search must not create a host tool call"
+    );
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. } if value["type"] == "server_tool_use"
+    )));
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. }
+            if value["type"] == "web_search_tool_result"
+                && value["content"][0]["title"] == "Rust"
+    )));
+    requests.recv_timeout(Duration::from_secs(1))?;
+
+    let mut replay = request();
+    replay.history = items;
+    replay
+        .history
+        .push(HistoryItem::UserText("continue".into()));
+    replay.tools.push(fixture_tool("read_file"));
+    collect(&model, &replay).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let assistant = body["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| message["role"] == "assistant")
+        })
+        .ok_or("missing replayed assistant message")?;
+    let kinds = assistant["content"]
+        .as_array()
+        .ok_or("missing assistant blocks")?
+        .iter()
+        .map(|block| block["type"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec!["server_tool_use", "web_search_tool_result", "text"]
+    );
+    assert_eq!(
+        assistant["content"][1]["content"][0]["url"],
+        "https://www.rust-lang.org/"
+    );
+    assert_eq!(assistant["content"][2]["citations"][0]["title"], "Rust");
+    Ok(())
+}
+
+#[tokio::test]
+async fn streamed_native_web_search_blocks_and_citations_are_preserved()
+-> Result<(), Box<dyn std::error::Error>> {
+    let result = json!({
+        "type":"web_search_tool_result",
+        "tool_use_id":"srvtoolu_1",
+        "content":[{"type":"web_search_result","title":"Rust","url":"https://www.rust-lang.org/"}]
+    });
+    let events = vec![
+        start(),
+        block_start(
+            0,
+            json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}),
+        ),
+        delta(
+            0,
+            json!({"type":"input_json_delta","partial_json":"{\"query\":\"rust\"}"}),
+        ),
+        block_stop(0),
+        block_start(1, result),
+        block_stop(1),
+        block_start(2, json!({"type":"text","text":""})),
+        delta(2, json!({"type":"text_delta","text":"Rust is a language."})),
+        delta(
+            2,
+            json!({"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://www.rust-lang.org/","title":"Rust","encrypted_index":"idx","cited_text":"Rust"}}),
+        ),
+        block_stop(2),
+    ];
+    let mut body = events;
+    body.extend(stop("end_turn"));
+    let (url, _) = fixture::server(vec![("text/event-stream", sse(&body))])?;
+    let model = AnthropicModel::new(transport(url)?, settings(true), AnthropicVersion::default())
+        .with_official_provider(true)
+        .with_native_web_search(true);
+    let (items, _, text) = collect(&model, &request()).await?;
+    assert_eq!(text, "Rust is a language.");
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, HistoryItem::ToolCall(_)))
+    );
+    let search_call = items
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::ProviderItem { value, .. } if value["type"] == "server_tool_use" => {
+                Some(value)
+            }
+            _ => None,
+        })
+        .ok_or("missing streamed server tool use")?;
+    assert_eq!(search_call["input"]["query"], "rust");
+    let text_block = items
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::ProviderItem { value, .. } if value["type"] == "text" => Some(value),
+            _ => None,
+        })
+        .ok_or("missing streamed text block")?;
+    assert_eq!(
+        text_block["citations"][0]["url"],
+        "https://www.rust-lang.org/"
+    );
+    Ok(())
+}

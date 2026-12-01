@@ -26,6 +26,7 @@ pub struct ResponsesModel {
     transport: Arc<HttpTransport>,
     settings: ModelSettings,
     compatibility: ResponsesCompatibility,
+    native_web_search: bool,
 }
 impl ResponsesModel {
     pub fn new(
@@ -37,7 +38,15 @@ impl ResponsesModel {
             transport,
             settings,
             compatibility,
+            native_web_search: false,
         }
+    }
+    /// Declare the provider-native `web_search` builtin tool for execution
+    /// requests. The provider executes the searches; results arrive as
+    /// `web_search_call` items and URL citations on the answer text.
+    pub fn with_native_web_search(mut self, enabled: bool) -> Self {
+        self.native_web_search = enabled;
+        self
     }
     fn request_body(&self, request: &ModelRequest) -> Result<Value, BoundaryError> {
         self.serialized_request(request, true)
@@ -64,15 +73,25 @@ impl ResponsesModel {
         if !self.compatibility.omit_reasoning_include {
             map.insert("include".into(), json!(["reasoning.encrypted_content"]));
         }
-        if !request.tools.is_empty() {
+        let native_search = self.native_web_search && request.purpose == ModelPurpose::Execution;
+        if native_search || !request.tools.is_empty() {
             let mut tools = Vec::new();
+            if native_search {
+                // The provider executes the builtin tool; any host endpoint
+                // `web_search` tool is suppressed for this request so the
+                // reserved name belongs only to the provider tool.
+                tools.push(json!({"type":"web_search"}));
+            }
             for tool in &request.tools {
+                if native_search && tool.name == super::WEB_SEARCH_TOOL {
+                    continue;
+                }
                 let parameters = if self.settings.strict_tools {
                     strict_schema(&tool.input_schema)?
                 } else {
                     tool.input_schema.clone()
                 };
-                tools.push(json!({"type":"function","name":tool.name,"description":super::projected_tool_description(tool),"parameters":parameters,"strict":self.settings.strict_tools}));
+                tools.push(json!({"type":"function","name":super::wire_tool_name(&tool.name),"description":super::projected_tool_description(tool),"parameters":parameters,"strict":self.settings.strict_tools}));
             }
             map.insert("tools".into(), Value::Array(tools));
         }
@@ -260,9 +279,33 @@ fn parse_output(output: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
                 }
                 Some(HistoryItem::ToolCall(ToolCall {
                     call_id: id.into(),
-                    name: name.into(),
+                    name: super::host_tool_name(name).into_owned(),
                     arguments: arguments.into(),
                 }))
+            }
+            "web_search_call" => {
+                // Provider-executed search. The raw item is preserved for
+                // replay; the model sees sources through the message
+                // annotations on the same response. No host call is created.
+                if obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "web search call has no ID",
+                    ));
+                }
+                if let Some(action) = obj.get("action").filter(|value| !value.is_null())
+                    && !action.is_object()
+                {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "web search action is invalid",
+                    ));
+                }
+                None
             }
             _ => {
                 return Err(failure(
@@ -462,7 +505,7 @@ fn history(
                     return Err(failure("invalid_history", "duplicate tool call"));
                 }
                 flush_images(&mut input, &mut images);
-                input.push(json!({"type":"function_call","call_id":call.call_id,"name":call.name,"arguments":call.arguments}));
+                input.push(json!({"type":"function_call","call_id":call.call_id,"name":super::wire_tool_name(&call.name),"arguments":call.arguments}));
             }
             HistoryItem::ToolResult { call_id, result } => {
                 if !pending.remove(call_id) {
@@ -868,7 +911,11 @@ impl StreamState {
             | "response.content_part.added"
             | "response.content_part.done"
             | "response.reasoning_summary_part.added"
-            | "response.reasoning_summary_part.done" => Ok(None),
+            | "response.reasoning_summary_part.done"
+            | "response.web_search_call.in_progress"
+            | "response.web_search_call.searching"
+            | "response.web_search_call.completed"
+            | "response.output_text.annotation.added" => Ok(None),
             _ => Err(failure(
                 "invalid_model_response",
                 "unsupported provider stream event",

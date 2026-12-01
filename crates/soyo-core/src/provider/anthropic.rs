@@ -19,6 +19,11 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BLOCKS: usize = 256;
+/// Documented server-side web search tool version. The provider executes the
+/// searches and returns result blocks inside the same assistant message.
+const WEB_SEARCH_TOOL_TYPE: &str = "web_search_20250305";
+const MAX_WEB_RESULTS: usize = 100;
+const MAX_CITATIONS: usize = 256;
 /// Supported Messages API versions. No beta features are enabled.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum AnthropicVersion {
@@ -40,6 +45,7 @@ pub struct AnthropicModel {
     version: AnthropicVersion,
     prompt_cache: bool,
     official_provider: bool,
+    native_web_search: bool,
     warmups: Mutex<BTreeMap<String, Arc<AsyncMutex<Option<Instant>>>>>,
 }
 impl AnthropicModel {
@@ -54,8 +60,21 @@ impl AnthropicModel {
             version,
             prompt_cache: false,
             official_provider: false,
+            native_web_search: false,
             warmups: Mutex::new(BTreeMap::new()),
         }
+    }
+    /// Declare the provider-native server web search tool for execution
+    /// requests. Only the official Anthropic Messages endpoint implements the
+    /// server tool; compatible endpoints keep the host fallback instead.
+    pub fn with_native_web_search(mut self, enabled: bool) -> Self {
+        self.native_web_search = enabled;
+        self
+    }
+    fn declares_native_web_search(&self, request: &ModelRequest) -> bool {
+        self.native_web_search
+            && self.official_provider
+            && request.purpose == ModelPurpose::Execution
     }
     /// Enable Anthropic ephemeral caching when the endpoint explicitly supports it.
     pub fn with_prompt_cache(mut self, enabled: bool) -> Self {
@@ -127,6 +146,10 @@ impl AnthropicModel {
         } else {
             json!(request.combined_instructions())
         };
+        let native_search = self.declares_native_web_search(request);
+        // Only client tool definitions carry the cache breakpoint. Server tool
+        // definitions stay unmarked so official endpoints never receive a
+        // cache marker on a provider-owned tool schema.
         let cached_tools = self.prompt_cache && !request.tools.is_empty();
         if self.prompt_cache && !messages.is_empty() {
             let used = usize::from(cached_tools) + usize::from(cached_system);
@@ -157,10 +180,11 @@ impl AnthropicModel {
         if let Some(effort) = self.settings.thinking_effort {
             map.insert("output_config".into(), json!({"effort":effort}));
         }
-        if !request.tools.is_empty() {
+        if native_search || !request.tools.is_empty() {
             let mut tools: Vec<_> = request
                 .tools
                 .iter()
+                .filter(|tool| !(native_search && tool.name == super::WEB_SEARCH_TOOL))
                 .map(|tool| {
                     let mut definition = json!({
                         "name": tool.name,
@@ -175,6 +199,15 @@ impl AnthropicModel {
                 .collect();
             if cached_tools && let Some(last) = tools.last_mut() {
                 last["cache_control"] = json!({"type": "ephemeral"});
+            }
+            if native_search {
+                // The provider executes this tool and returns `server_tool_use`
+                // and `web_search_tool_result` blocks; the host never
+                // dispatches a call named `web_search` for it.
+                tools.push(json!({
+                    "type": WEB_SEARCH_TOOL_TYPE,
+                    "name": super::WEB_SEARCH_TOOL,
+                }));
             }
             map.insert("tools".into(), Value::Array(tools));
         }
@@ -310,6 +343,129 @@ impl ModelStream for Ready {
     }
 }
 
+fn web_text(value: Option<&Value>, limit: usize) -> Result<(), BoundaryError> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    let text = value.as_str().ok_or_else(|| {
+        failure(
+            "invalid_model_response",
+            "web search result field is not text",
+        )
+    })?;
+    if text.len() > limit || text.chars().any(char::is_control) {
+        return Err(failure(
+            "invalid_model_response",
+            "web search result field exceeds its bound",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `server_tool_use` block returned for the native web search tool.
+/// The provider executed it; the host only replays the block.
+fn validate_server_tool_use(obj: &serde_json::Map<String, Value>) -> Result<(), BoundaryError> {
+    if obj
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+        || obj.get("name").and_then(Value::as_str) != Some(super::WEB_SEARCH_TOOL)
+    {
+        return Err(failure(
+            "invalid_model_response",
+            "invalid server tool use block",
+        ));
+    }
+    let input = obj
+        .get("input")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| {
+            failure(
+                "invalid_model_response",
+                "server tool input is not an object",
+            )
+        })?;
+    if let Some(query) = input.get("query")
+        && (!query.is_string() || query.as_str().is_some_and(|value| value.len() > 4096))
+    {
+        return Err(failure(
+            "invalid_model_response",
+            "server tool query is invalid",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `web_search_tool_result` block. Results carry title/url (and
+/// optional page age); the raw block is preserved for model replay so sources
+/// reach the model unchanged.
+fn validate_web_search_tool_result(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<(), BoundaryError> {
+    if obj
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(failure(
+            "invalid_model_response",
+            "web search result has no tool use ID",
+        ));
+    }
+    match obj.get("content") {
+        Some(Value::Array(results)) => {
+            if results.len() > MAX_WEB_RESULTS {
+                return Err(failure(
+                    "invalid_model_response",
+                    "web search result contains too many entries",
+                ));
+            }
+            for result in results {
+                let result = object(result)?;
+                if result.get("type").and_then(Value::as_str) != Some("web_search_result") {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "unsupported web search result entry",
+                    ));
+                }
+                web_text(result.get("url"), 8192)?;
+                web_text(result.get("title"), 4096)?;
+                web_text(result.get("page_age"), 256)?;
+                if result
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_none_or(|url| !url.starts_with("http://") && !url.starts_with("https://"))
+                {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "web search result URL is invalid",
+                    ));
+                }
+            }
+        }
+        Some(Value::Object(error)) => {
+            if error.get("type").and_then(Value::as_str) != Some("web_search_tool_result_error")
+                || error
+                    .get("error_code")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return Err(failure(
+                    "invalid_model_response",
+                    "invalid web search error result",
+                ));
+            }
+        }
+        _ => {
+            return Err(failure(
+                "invalid_model_response",
+                "web search result content is invalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn semantic(block: &Value) -> Result<Option<HistoryItem>, BoundaryError> {
     let obj = object(block)?;
     match obj.get("type").and_then(Value::as_str) {
@@ -339,6 +495,14 @@ fn semantic(block: &Value) -> Result<Option<HistoryItem>, BoundaryError> {
                 name: name.into(),
                 arguments: input.to_string(),
             })))
+        }
+        Some("server_tool_use") => {
+            validate_server_tool_use(obj)?;
+            Ok(None)
+        }
+        Some("web_search_tool_result") => {
+            validate_web_search_tool_result(obj)?;
+            Ok(None)
         }
         Some("thinking") => {
             if obj.get("thinking").and_then(Value::as_str).is_none()
@@ -386,6 +550,8 @@ fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
     }
     let mut items = Vec::new();
     let mut ids = HashSet::new();
+    let mut server_calls = HashSet::new();
+    let mut server_results = HashSet::new();
     let mut bytes = 0usize;
     for block in blocks {
         bytes = bytes.saturating_add(block.to_string().len());
@@ -396,6 +562,33 @@ fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
             ));
         }
         let item = semantic(block)?;
+        // Native web search results must follow the server tool use that
+        // produced them; the pair is replayed verbatim on later requests.
+        match block.get("type").and_then(Value::as_str) {
+            Some("server_tool_use") => {
+                if let Some(id) = block.get("id").and_then(Value::as_str)
+                    && !server_calls.insert(id.to_owned())
+                {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "duplicate server tool use ID",
+                    ));
+                }
+            }
+            Some("web_search_tool_result") => {
+                let id = block
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !server_calls.contains(id) || !server_results.insert(id.to_owned()) {
+                    return Err(failure(
+                        "invalid_model_response",
+                        "web search result has no matching server tool use",
+                    ));
+                }
+            }
+            _ => {}
+        }
         if matches!(&item, Some(HistoryItem::AssistantText(text)) if text.is_empty()) {
             continue;
         }
@@ -411,6 +604,12 @@ fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
         if let Some(item) = item {
             items.push(item);
         }
+    }
+    if server_calls.len() != server_results.len() {
+        return Err(failure(
+            "invalid_model_response",
+            "server tool use has no matching web search result",
+        ));
     }
     Ok(items)
 }
@@ -447,7 +646,10 @@ fn parse_blocks(
     invalid_input: bool,
 ) -> Result<ParsedBlocks, BoundaryError> {
     match stop {
-        "end_turn" | "tool_use" => {}
+        // `pause_turn` is returned when a server tool run reaches its
+        // server-side iteration limit; the turn is complete from the host's
+        // point of view because no client tool call is pending.
+        "end_turn" | "tool_use" | "pause_turn" => {}
         "max_tokens" => {
             if !allow_truncated || invalid_input {
                 return Err(failure("output_limit", "provider output limit reached"));
@@ -887,6 +1089,10 @@ impl StreamState {
                 match block_obj.get("type").and_then(Value::as_str) {
                     Some("text") if block_obj.get("text").and_then(Value::as_str).is_some() => {}
                     Some("tool_use") if block_obj.get("input").is_some_and(Value::is_object) => {}
+                    Some("server_tool_use") => validate_server_tool_use(block_obj)?,
+                    Some("web_search_tool_result") => {
+                        validate_web_search_tool_result(block_obj)?;
+                    }
                     Some("thinking")
                         if block_obj.get("thinking").and_then(Value::as_str).is_some() => {}
                     Some("redacted_thinking") => {}
@@ -938,11 +1144,38 @@ impl StreamState {
                     .get("type")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                // Citations arrive as their own delta on a text block. They are
+                // kept on the raw block so the model can see the source URL and
+                // title when the history is replayed.
+                if (block_kind, kind) == ("text", "citations_delta") {
+                    let citation = delta
+                        .get("citation")
+                        .filter(|value| value.is_object())
+                        .ok_or_else(|| {
+                            failure("invalid_model_response", "invalid citation delta")
+                        })?;
+                    let citations = block
+                        .value
+                        .as_object_mut()
+                        .ok_or_else(|| failure("invalid_model_response", "invalid content block"))?
+                        .entry("citations")
+                        .or_insert_with(|| Value::Array(Vec::new()))
+                        .as_array_mut()
+                        .ok_or_else(|| failure("invalid_model_response", "invalid citations"))?;
+                    if citations.len() >= MAX_CITATIONS {
+                        return Err(failure(
+                            "invalid_model_response",
+                            "too many citations in a text block",
+                        ));
+                    }
+                    citations.push(citation.clone());
+                    return Ok(None);
+                }
                 let (field, delta_field) = match (block_kind, kind) {
                     ("text", "text_delta") => ("text", "text"),
                     ("thinking", "thinking_delta") => ("thinking", "thinking"),
                     ("thinking", "signature_delta") => ("signature", "signature"),
-                    ("tool_use", "input_json_delta") => ("", "partial_json"),
+                    ("tool_use" | "server_tool_use", "input_json_delta") => ("", "partial_json"),
                     _ => {
                         return Err(failure(
                             "invalid_model_response",

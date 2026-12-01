@@ -269,8 +269,12 @@ request_timeout_ms = 20000
 max_response_bytes = 2097152
 max_content_chars = 262144
 
-# 只有显式提供 endpoint 时才注册 web_search。
+# 搜索来源：auto（默认，provider 原生优先）、native（仅原生）、
+# endpoint（仅自定义 endpoint）。原生搜索只在 [web] enabled 为真且
+# 所选 profile 的协议支持时声明；auto 在原生不支持时回退到 endpoint，
+# native 不回退，endpoint 未配置 endpoint 时不注册搜索工具（仅保留 fetch_url）。
 # [web.search]
+# mode = "auto"
 # endpoint = "https://example.com/search"
 # max_results = 10
 
@@ -382,6 +386,20 @@ max_upload_bytes = 8388608
 # host = "127.0.0.1"
 # port = 3000
 ```
+
+### Web 搜索来源（`[web.search]`）
+
+`web_search` 由 `[web.search].mode` 选择来源，且只在 `[web] enabled = true` 时声明：
+
+- `auto`（默认）：所选执行 profile 的协议支持 provider 原生搜索时使用原生工具；否则若配置了 `endpoint` 则使用宿主 endpoint；两者都没有时不注册 `web_search`（模型只看到 `fetch_url`）。
+- `native`：只使用 provider 原生搜索；协议不支持时不回退 endpoint，也不注册搜索工具。
+- `endpoint`：只使用宿主 endpoint；省略 `endpoint` 时不注册搜索工具（保留 `fetch_url`，也是只读不搜索的配置方式）。
+
+provider 原生搜索的支持范围：`anthropic-messages` 需要 profile 设置 `anthropic_official_provider = true`（DeepSeek 等兼容端点不声明 server tool，`auto` 会回退到 endpoint）；`openai-responses` 使用 builtin `web_search`；`openai-chat-completions` 不支持原生搜索。`auto` 只在声明前按协议判断，不会在 provider 实际拒绝 builtin 工具后自动回退；OpenAI 兼容网关若拒绝该工具，请将 `mode` 设为 `endpoint` 并配置 endpoint。
+
+原生搜索由 provider 在服务端执行：查询、抓取与结果都发生在 provider 一侧，不经过本文所述的宿主 broker、DNS 固定、私网地址拒绝或 `allowed_origins` 校验；宿主只在 `[web] enabled` 与上述条件同时满足时声明工具。原生搜索的费用与结果数量由 provider 决定，`max_results` 只约束宿主 endpoint。结果以 provider 原生内容块（Anthropic `server_tool_use`／`web_search_tool_result`，OpenAI `web_search_call` 与 URL 引用）进入历史并在后续请求中原样重放，模型可看到 title／url 等来源信息；宿主不会把这些块当作本地工具调用执行。
+
+工具名映射：Anthropic 的 endpoint 工具名保持 `web_search`；`openai-responses` 与 `openai-chat-completions` 把宿主 endpoint 工具在线上声明为 `web_search_endpoint`，解析调用与重放历史时恢复为 `web_search`，避免与 provider 保留的 `web_search` 名冲突。原生搜索启用时使用 `web_search` 的 provider 工具并抑制同名的宿主工具。
 
 `fetch_url` 只接受 HTTP／HTTPS 的 GET／HEAD，拒绝 userinfo、fragment、特殊 scheme 和系统 proxy。每次重定向都重新检查 origin、公开地址与完整 DNS 答案，并把连接固定到已核查 IP。DNS 解析与响应体读取同时受 timeout 和取消约束；响应大小、内容类型、UTF-8、超时与取消均有边界。字节截断落在 UTF-8 多字节中间时保留有效前缀并标记 truncated，真正损坏的输入仍报 `invalid_utf8`。非 HTML 内容同样在截断时返回 `truncated = true`；没有 OutputStore、捕获失败或捕获未保留字节时，正文返回有界 16KiB 前缀并标记 truncated，不返回空成功。HTML 提取以任意命名空间的 element handler 排除 script／style／noscript／template（含 SVG／MathML）与 RawText／ScriptData，并避免相邻文本块无空白粘连。搜索 endpoint 必须严格规范化为 HTTP／HTTPS，不能包含 query 或 fragment，其 origin 必须出现在 `allowed_origins` 中；字面私网或回环地址默认拒绝，只有同时显式配置 `localhost_development_origin` 时才允许开发回环；开发 origin 必须是回环地址，回环 allowlist 条目必须同时指定为开发 origin。搜索请求固定为 `GET endpoint?q=<query>&limit=<n>`，响应必须是 `{"results":[{"title","url","snippet"?}]}` 严格 JSON，`url` 必须是可规范化的 HTTP／HTTPS 地址。网页正文和快照分别作为 `Web`／`Browser` 流进入 OutputStore，长内容保留 `output_ref`、coverage 与 truncated；搜索长结果投影只保留 `result_count` 等元数据，正文经 `output_read`／`output_search` 回取；上游、提取、provider 或捕获已截断时使用 `limit_reached` 完成状态，不伪称 `eof` 完整。
 

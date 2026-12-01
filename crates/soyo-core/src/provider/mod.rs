@@ -253,7 +253,35 @@ fn object(value: &Value) -> Result<&Map<String, Value>, BoundaryError> {
 }
 
 /// Version for the provider serializers used by local context accounting.
-pub const COUNTING_ADAPTER_VERSION: &str = "saya-provider-wire-v3";
+pub const COUNTING_ADAPTER_VERSION: &str = "saya-provider-wire-v4";
+
+/// Canonical name of the host-configurable web search tool. The same name is
+/// used by the provider-native search tool, so a host tool is aliased on the
+/// wire for protocols that reserve it.
+pub(crate) const WEB_SEARCH_TOOL: &str = "web_search";
+
+/// Wire name used for the host endpoint `web_search` tool on OpenAI protocols.
+/// It avoids the reserved builtin name and round-trips back to
+/// [`WEB_SEARCH_TOOL`] in parsed calls and replayed history.
+pub(crate) const WEB_SEARCH_WIRE_ALIAS: &str = "web_search_endpoint";
+
+/// Map a host tool name to the name sent on an OpenAI-protocol wire.
+pub(crate) fn wire_tool_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name == WEB_SEARCH_TOOL {
+        WEB_SEARCH_WIRE_ALIAS.into()
+    } else {
+        name.into()
+    }
+}
+
+/// Restore a wire tool name to its host name.
+pub(crate) fn host_tool_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name == WEB_SEARCH_WIRE_ALIAS {
+        WEB_SEARCH_TOOL.into()
+    } else {
+        name.into()
+    }
+}
 
 // Model-independent heuristic, separate from provider usage and billed counts.
 // It is neither an exact tokenizer nor a guaranteed upper bound.

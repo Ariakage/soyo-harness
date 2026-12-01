@@ -88,7 +88,7 @@ impl ChatModel {
                 } else {
                     tool.input_schema.clone()
                 };
-                tools.push(json!({"type":"function", "function":{"name":tool.name,"description":super::projected_tool_description(tool),"parameters":parameters,"strict":self.settings.strict_tools}}));
+                tools.push(json!({"type":"function", "function":{"name":super::wire_tool_name(&tool.name),"description":super::projected_tool_description(tool),"parameters":parameters,"strict":self.settings.strict_tools}}));
             }
             map.insert("tools".into(), Value::Array(tools));
         }
@@ -258,7 +258,7 @@ fn chat_history(
                     return Err(failure("invalid_history", "invalid or duplicate tool call"));
                 }
                 flush_images(&mut messages, &mut images);
-                calls.push(json!({"id":call.call_id,"type":"function","function":{"name":call.name,"arguments":call.arguments}}));
+                calls.push(json!({"id":call.call_id,"type":"function","function":{"name":super::wire_tool_name(&call.name),"arguments":call.arguments}}));
             }
             HistoryItem::ToolResult { call_id, result } => {
                 flush(&mut messages, &mut text, &mut calls, &mut reasoning)?;
@@ -709,6 +709,7 @@ impl ChatState {
                 .name
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| failure("invalid_model_response", "tool call name missing"))?;
+            let name = super::host_tool_name(&name).into_owned();
             if !ids.insert(id.clone()) {
                 return Err(failure("invalid_model_response", "duplicate tool call ID"));
             }

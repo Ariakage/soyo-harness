@@ -563,6 +563,85 @@ fn anthropic_signed_redacted_and_tool_blocks_keep_exact_original_items() {
 }
 
 #[test]
+fn native_web_search_provider_items_are_replayed_verbatim() {
+    let anthropic = ModelProtocol::AnthropicMessages;
+    let items = vec![
+        user("search"),
+        provider(
+            anthropic,
+            json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}}),
+        ),
+        provider(
+            anthropic,
+            json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[
+                {"type":"web_search_result","title":"Rust","url":"https://www.rust-lang.org/"}
+            ]}),
+        ),
+        provider(anthropic, json!({"type":"text","text":"done"})),
+        assistant("done"),
+        user("next"),
+    ];
+    assert!(group_history(anthropic, &items).is_ok());
+    let id = identity(anthropic);
+    assert_eq!(
+        build(input(&request(items.clone()), &id), None)
+            .unwrap()
+            .request
+            .history,
+        items
+    );
+
+    let responses = ModelProtocol::Responses;
+    let items = vec![
+        user("search"),
+        provider(
+            responses,
+            json!({"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"rust"}}),
+        ),
+        provider(
+            responses,
+            json!({"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[
+                {"type":"output_text","text":"done","annotations":[{"type":"url_citation","url":"https://www.rust-lang.org/","title":"Rust"}]}
+            ]}),
+        ),
+        assistant("done"),
+        user("next"),
+    ];
+    assert!(group_history(responses, &items).is_ok());
+    let id = identity(responses);
+    assert_eq!(
+        build(input(&request(items.clone()), &id), None)
+            .unwrap()
+            .request
+            .history,
+        items
+    );
+
+    let items = vec![
+        user("search"),
+        provider(
+            responses,
+            json!({"type":"function_call","id":"fc_1","status":"completed","call_id":"call_1","name":"web_search_endpoint","arguments":"{\"query\":\"rust\"}"}),
+        ),
+        HistoryItem::ToolCall(ToolCall {
+            call_id: "call_1".into(),
+            name: "web_search".into(),
+            arguments: "{\"query\":\"rust\"}".into(),
+        }),
+        result("call_1"),
+        user("next"),
+    ];
+    assert!(group_history(responses, &items).is_ok());
+    assert_eq!(
+        build(input(&request(items.clone()), &id), None)
+            .unwrap()
+            .request
+            .history,
+        items
+    );
+}
+
+#[test]
 fn provider_protocol_mismatch_and_unknown_types_fail_closed() {
     let raw = provider(ModelProtocol::Responses, json!({"type":"reasoning"}));
     assert_eq!(

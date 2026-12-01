@@ -51,20 +51,55 @@ fn invalid_config(message: &'static str) -> BoundaryError {
     failure("invalid_config", message)
 }
 
-/// Search is available only with a host-configured endpoint under an allowed
+/// Where the model-facing `web_search` tool comes from.
+///
+/// `Auto` prefers the provider-native search tool when the selected profile's
+/// protocol executes it, then falls back to the host endpoint when one is
+/// configured, and otherwise registers no search tool at all. `Native` never
+/// falls back to the endpoint. `Endpoint` forces the host endpoint and is also
+/// how a configuration keeps `fetch_url` without any search tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchMode {
+    #[default]
+    Auto,
+    Native,
+    Endpoint,
+}
+
+/// Effective source of the model-facing `web_search` tool for one profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebSearchSource {
+    Native,
+    Endpoint,
+}
+
+/// Search over a host-configured endpoint remains available under an allowed
 /// origin. The endpoint path is fixed; query parameters are host-generated.
+/// `mode` additionally selects provider-native search when the profile's
+/// protocol supports it.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebSearchSettings {
+    pub mode: WebSearchMode,
     pub endpoint: String,
     pub max_results: usize,
 }
 impl Default for WebSearchSettings {
     fn default() -> Self {
         Self {
+            mode: WebSearchMode::Auto,
             endpoint: String::new(),
             max_results: DEFAULT_SEARCH_RESULTS,
         }
+    }
+}
+impl WebSearchSettings {
+    /// An endpoint is configured only when it is non-empty. `mode = "endpoint"`
+    /// with no endpoint deliberately registers no search tool, which keeps
+    /// `fetch_url` available without enabling search.
+    pub fn endpoint_configured(&self) -> bool {
+        !self.endpoint.trim().is_empty()
     }
 }
 
@@ -158,35 +193,78 @@ impl WebSettings {
             if search.max_results == 0 || search.max_results > 100 {
                 return Err(invalid_config("Web search result limit is invalid"));
             }
-            let url = Url::parse(&search.endpoint)
-                .map_err(|_| invalid_config("Web search endpoint is invalid"))?;
-            if url.query().is_some() || url.fragment().is_some() {
-                return Err(invalid_config(
-                    "Web search endpoint cannot contain a query or fragment",
-                ));
-            }
-            let target = normalize_target(&search.endpoint)
-                .map_err(|_| invalid_config("Web search endpoint is invalid"))?;
-            if !self.open && !origins.contains(&target.origin) {
-                return Err(invalid_config(
-                    "Web search endpoint origin must be explicitly allowed",
-                ));
-            }
-            let development = self
-                .localhost_development_origin
-                .as_deref()
-                .and_then(|origin| NormalizedOrigin::parse(origin).ok())
-                .is_some_and(|origin| origin == target.origin);
-            if let Ok(ip) = target.origin.host.parse::<IpAddr>()
-                && !is_public_address(ip)
-                && !development
-            {
-                return Err(invalid_config(
-                    "Web search endpoint cannot use a literal private or loopback address",
-                ));
+            if search.endpoint_configured() {
+                let url = Url::parse(&search.endpoint)
+                    .map_err(|_| invalid_config("Web search endpoint is invalid"))?;
+                if url.query().is_some() || url.fragment().is_some() {
+                    return Err(invalid_config(
+                        "Web search endpoint cannot contain a query or fragment",
+                    ));
+                }
+                let target = normalize_target(&search.endpoint)
+                    .map_err(|_| invalid_config("Web search endpoint is invalid"))?;
+                if !self.open && !origins.contains(&target.origin) {
+                    return Err(invalid_config(
+                        "Web search endpoint origin must be explicitly allowed",
+                    ));
+                }
+                let development = self
+                    .localhost_development_origin
+                    .as_deref()
+                    .and_then(|origin| NormalizedOrigin::parse(origin).ok())
+                    .is_some_and(|origin| origin == target.origin);
+                if let Ok(ip) = target.origin.host.parse::<IpAddr>()
+                    && !is_public_address(ip)
+                    && !development
+                {
+                    return Err(invalid_config(
+                        "Web search endpoint cannot use a literal private or loopback address",
+                    ));
+                }
             }
         }
         Ok(())
+    }
+
+    /// Resolve the `web_search` source for a profile whose protocol either
+    /// executes the provider-native search tool or does not. Disabled web
+    /// access always resolves to no search at all; native search is never
+    /// declared outside `[web] enabled = true`.
+    pub fn search_source(&self, native_supported: bool) -> Option<WebSearchSource> {
+        if !self.enabled {
+            return None;
+        }
+        let mode = self
+            .search
+            .as_ref()
+            .map_or(WebSearchMode::Auto, |search| search.mode);
+        let endpoint = self
+            .search
+            .as_ref()
+            .is_some_and(WebSearchSettings::endpoint_configured);
+        match mode {
+            WebSearchMode::Auto if native_supported => Some(WebSearchSource::Native),
+            WebSearchMode::Auto if endpoint => Some(WebSearchSource::Endpoint),
+            WebSearchMode::Native if native_supported => Some(WebSearchSource::Native),
+            WebSearchMode::Endpoint if endpoint => Some(WebSearchSource::Endpoint),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the provider executes a native web search tool for this profile.
+/// Anthropic requires the explicit official-provider flag so DeepSeek and
+/// other Anthropic-compatible endpoints are never offered a server tool they
+/// do not implement. OpenAI Responses compatible gateways that reject the
+/// builtin tool select `mode = "endpoint"` explicitly.
+pub fn native_search_supported(
+    protocol: crate::config::Protocol,
+    anthropic_official_provider: bool,
+) -> bool {
+    match protocol {
+        crate::config::Protocol::AnthropicMessages => anthropic_official_provider,
+        crate::config::Protocol::Responses => true,
+        crate::config::Protocol::ChatCompletions => false,
     }
 }
 
@@ -1066,18 +1144,28 @@ impl Tool for WebTool {
     }
 }
 
-/// Register the enabled web tool surface. Search exists only when an explicit
-/// endpoint is configured.
+/// Register the enabled web tool surface. The host endpoint search tool is
+/// registered only when `source` resolves to [`WebSearchSource::Endpoint`];
+/// provider-native search is declared by the model adapter instead.
 pub(crate) fn register_tools(
     runtime: &Arc<WebRuntime>,
     dispatcher: &ToolDispatcher,
+) -> Result<(), BoundaryError> {
+    let source = runtime.settings().search_source(false);
+    register_tools_for(runtime, dispatcher, source)
+}
+
+pub(crate) fn register_tools_for(
+    runtime: &Arc<WebRuntime>,
+    dispatcher: &ToolDispatcher,
+    source: Option<WebSearchSource>,
 ) -> Result<(), BoundaryError> {
     let fetch = WebTool {
         runtime: runtime.clone(),
         kind: WebToolKind::Fetch,
     };
     dispatcher.register_builtin_adapter(fetch.definition(), Arc::new(fetch))?;
-    if runtime.settings.search.is_some() {
+    if source == Some(WebSearchSource::Endpoint) {
         let search = WebTool {
             runtime: runtime.clone(),
             kind: WebToolKind::Search,
@@ -1243,6 +1331,7 @@ mod tests {
             search: Some(WebSearchSettings {
                 endpoint: "http://127.0.0.1:8080/search".into(),
                 max_results: 5,
+                ..WebSearchSettings::default()
             }),
             ..Default::default()
         };
@@ -1255,6 +1344,100 @@ mod tests {
     }
 
     #[test]
+    fn search_mode_defaults_to_auto_and_rejects_unknown_values() {
+        let settings: WebSearchSettings = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(settings.mode, WebSearchMode::Auto);
+        assert!(!settings.endpoint_configured());
+        let native: WebSearchSettings = serde_json::from_str(r#"{"mode":"native"}"#).unwrap();
+        assert_eq!(native.mode, WebSearchMode::Native);
+        assert!(serde_json::from_str::<WebSearchSettings>(r#"{"mode":"remote"}"#).is_err());
+    }
+
+    #[test]
+    fn search_source_follows_mode_and_profile_support() {
+        let endpoint = WebSearchSettings {
+            endpoint: "https://example.com/search".into(),
+            ..WebSearchSettings::default()
+        };
+        let endpoint_only = WebSettings {
+            enabled: true,
+            allowed_origins: vec!["https://example.com".into()],
+            search: Some(endpoint.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            endpoint_only.search_source(true),
+            Some(WebSearchSource::Native)
+        );
+        assert_eq!(
+            endpoint_only.search_source(false),
+            Some(WebSearchSource::Endpoint)
+        );
+        let forced_endpoint = WebSettings {
+            search: Some(WebSearchSettings {
+                mode: WebSearchMode::Endpoint,
+                ..endpoint.clone()
+            }),
+            ..endpoint_only.clone()
+        };
+        assert_eq!(
+            forced_endpoint.search_source(true),
+            Some(WebSearchSource::Endpoint)
+        );
+        let forced_native = WebSettings {
+            search: Some(WebSearchSettings {
+                mode: WebSearchMode::Native,
+                ..endpoint
+            }),
+            ..endpoint_only.clone()
+        };
+        assert_eq!(
+            forced_native.search_source(true),
+            Some(WebSearchSource::Native)
+        );
+        assert_eq!(forced_native.search_source(false), None);
+        // `[web.search]` is optional; auto still prefers native search when the
+        // profile supports it, and registers nothing when it does not.
+        let native_only = WebSettings {
+            search: None,
+            ..endpoint_only.clone()
+        };
+        assert_eq!(
+            native_only.search_source(true),
+            Some(WebSearchSource::Native)
+        );
+        assert_eq!(native_only.search_source(false), None);
+        let disabled = WebSettings {
+            enabled: false,
+            ..endpoint_only
+        };
+        assert_eq!(disabled.search_source(true), None);
+        assert_eq!(disabled.search_source(false), None);
+        // An explicit endpoint mode without an endpoint keeps `fetch_url`
+        // without registering any search tool.
+        let fetch_only = WebSettings {
+            enabled: true,
+            allowed_origins: vec!["https://example.com".into()],
+            search: Some(WebSearchSettings {
+                mode: WebSearchMode::Endpoint,
+                ..WebSearchSettings::default()
+            }),
+            ..Default::default()
+        };
+        assert!(fetch_only.validate().is_ok());
+        assert_eq!(fetch_only.search_source(false), None);
+    }
+
+    #[test]
+    fn native_search_support_is_protocol_specific() {
+        use crate::config::Protocol;
+        assert!(native_search_supported(Protocol::Responses, false));
+        assert!(!native_search_supported(Protocol::ChatCompletions, true));
+        assert!(native_search_supported(Protocol::AnthropicMessages, true));
+        assert!(!native_search_supported(Protocol::AnthropicMessages, false));
+    }
+
+    #[test]
     fn search_endpoint_must_be_allowed_and_query_free() {
         let settings = WebSettings {
             enabled: true,
@@ -1262,6 +1445,7 @@ mod tests {
             search: Some(WebSearchSettings {
                 endpoint: "https://example.com/search?q=x".into(),
                 max_results: 5,
+                ..WebSearchSettings::default()
             }),
             ..Default::default()
         };
@@ -1272,6 +1456,7 @@ mod tests {
             search: Some(WebSearchSettings {
                 endpoint: "https://other.example/search".into(),
                 max_results: 5,
+                ..WebSearchSettings::default()
             }),
             ..Default::default()
         };

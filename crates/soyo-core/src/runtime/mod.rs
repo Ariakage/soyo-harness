@@ -1079,6 +1079,17 @@ impl AgentRuntime {
     pub fn with_web(self, settings: crate::web::WebSettings) -> Result<Self, BoundaryError> {
         self.with_web_resolver(settings, None)
     }
+    /// [`with_web`](Self::with_web) for a run whose selected profile can
+    /// execute the provider-native search tool. Native search suppresses the
+    /// host endpoint `web_search` registration; the model adapter declares the
+    /// provider tool instead.
+    pub fn with_web_native(
+        self,
+        settings: crate::web::WebSettings,
+        native_supported: bool,
+    ) -> Result<Self, BoundaryError> {
+        self.with_web_resolver_native(settings, None, native_supported)
+    }
     /// Offline-testable variant using a host-owned resolver. The resolver is
     /// never selected by model input.
     pub fn with_web_resolver(
@@ -1088,6 +1099,19 @@ impl AgentRuntime {
     ) -> Result<Self, BoundaryError> {
         let runtime = Arc::new(crate::web::WebRuntime::new(settings, resolver)?);
         crate::web::register_tools(&runtime, self.dispatcher.as_ref())?;
+        Ok(self)
+    }
+    /// [`with_web_resolver`](Self::with_web_resolver) with explicit
+    /// provider-native support for the selected profile.
+    pub fn with_web_resolver_native(
+        self,
+        settings: crate::web::WebSettings,
+        resolver: Option<Arc<dyn crate::network::NetworkResolver>>,
+        native_supported: bool,
+    ) -> Result<Self, BoundaryError> {
+        let runtime = Arc::new(crate::web::WebRuntime::new(settings, resolver)?);
+        let source = runtime.settings().search_source(native_supported);
+        crate::web::register_tools_for(&runtime, self.dispatcher.as_ref(), source)?;
         Ok(self)
     }
     /// Register the provider-backed browser surface for this Run. The provider
