@@ -930,6 +930,7 @@ mod projection_tests {
                 input_schema: json!({"type":"object","properties":{}}),
                 examples: Vec::new(),
             }],
+            allow_server_tools: true,
         };
         let identity = CountingIdentity {
             protocol: ModelProtocol::ChatCompletions,

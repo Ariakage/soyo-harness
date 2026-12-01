@@ -10,7 +10,7 @@
 
 - 新会话默认工作模式为 WORK；PLAN、BUILD、CODE、WORK 的职责见[运行模式](modes.md)。
 - 默认权限模式为 `auto`，另有 `bypass permissions` 和 `Manual Approval`；CLI 参数分别为 `--permissions auto|bypass|manual`。
-- PLAN 在三种权限模式下均保持只读调查，不修改工作区文件。PLAN 允许宿主侧受限 Web 读取：`fetch_url` 按 `[web]` 的 origin 策略放行（显式 allowlist 或 open 模式，DNS／私网防护不变），`web_search` 是否注册及来源按 `[web] enabled` 与 `[web.search]` 的 mode 语义判定（D-122／D-123）；启用 provider 原生搜索时，该工具同样在 PLAN 请求中声明并由 provider 服务端执行，不经过宿主 origin 策略。PLAN 禁止 `browser_open`、`browser_navigate`、`browser_snapshot`、`browser_click` 等全部主动 Browser 工具，包括观察类调用。
+- PLAN 在三种权限模式下均保持只读调查，不修改工作区文件。PLAN 允许宿主侧受限 Web 读取：`fetch_url` 按 `[web]` 的 origin 策略放行（显式 allowlist 或 open 模式，DNS／私网防护不变），`web_search` 是否注册及来源按 `[web] enabled` 与 `[web.search]` 的 mode 语义判定（D-122／D-123）；启用 provider 原生搜索时，该工具同样在 PLAN 请求中声明并由 provider 服务端执行，不经过宿主 origin 策略，其声明沿用同一门控（`open = true` 下的 `auto` 或显式 `native`；Manual Approval 下不声明；`max_uses` 有界）。PLAN 禁止 `browser_open`、`browser_navigate`、`browser_snapshot`、`browser_click` 等全部主动 Browser 工具，包括观察类调用。
 - 恢复会话时恢复原工作模式，但使用本次启动的权限设置，不从历史恢复授权。
 
 ## 运行中引导

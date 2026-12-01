@@ -151,7 +151,7 @@ model_timeout_seconds = 180
 - OpenAI 两种协议显式发送 `store: false`；Responses 由本地回传所需 output items，不依赖 `previous_response_id` 才能恢复。函数调用结果与原始调用标识关联，协议类型与必要的不透明状态保存在适配层。依据 [OpenAI 官方迁移文档](https://developers.openai.com/api/docs/guides/migrate-to-responses)。
 - Anthropic 默认 `anthropic-version: 2026-10-21`，另支持显式选 `2023-06-01` 的文本／本地工具子集。默认不发送 temperature、top_p、top_k；新版本已移除这些参数。鉴权支持 `bearer`、`x-api-key` 和显式 `none`。依据 [Anthropic 版本说明](https://platform.claude.com/docs/en/api/versioning)与[迁移说明](https://platform.claude.com/docs/en/api/migration-2026-10-21)。
 - 默认使用 HTTPS 并验证证书；本机回环地址允许 HTTP，远程 HTTP 需要配置显式启用。无自动跨站重定向；沿用系统代理环境设置。
-- 支持 profile 的 `headers_env` 映射，以请求头名对应环境变量名，不能覆盖专用鉴权与版本字段；不开放覆盖协议保留字段的任意请求体透传。默认不启用 beta、服务端工具、provider 侧后台任务和多候选回答；Soyo 本地运行内后台工具由 B-08 管理。唯一例外是 D-122／D-123 的 provider 原生 `web_search`：仅在显式启用 `[web]`（origin 白名单或 open 模式）后按 `[web.search]` 的 mode 语义声明，由 provider 服务端执行。
+- 支持 profile 的 `headers_env` 映射，以请求头名对应环境变量名，不能覆盖专用鉴权与版本字段；不开放覆盖协议保留字段的任意请求体透传。默认不启用 beta、服务端工具、provider 侧后台任务和多候选回答；Soyo 本地运行内后台工具由 B-08 管理。唯一例外是 D-122／D-123 的 provider 原生 `web_search`：仅在 `open = true` 下的 `auto` 或显式 `mode = "native"` 时声明（closed 白名单下 `auto` 不选原生），Manual Approval 下不声明服务端工具，声明带 `max_uses` 次数上限（OpenAI 侧为 `search_context_size: "low"`）；由 provider 服务端执行，不经过宿主 origin 策略。
 - 工具 schema 使用明确类型与运行时校验；支持 strict 的协议显式设置，兼容配置可关闭。流结束、参数 JSON 完整且响应可用于工具调度后才派发，不消费半段参数。依据 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)与 [Anthropic 工具流](https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming)。
 
 ## B-06 上下文

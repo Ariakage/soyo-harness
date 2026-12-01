@@ -33,6 +33,7 @@ fn request(history: Vec<HistoryItem>) -> ModelRequest {
             input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
             examples: Vec::new(),
         }],
+        allow_server_tools: true,
     }
 }
 fn input<'a>(request: &'a ModelRequest, identity: &'a CountingIdentity) -> BuildInput<'a> {

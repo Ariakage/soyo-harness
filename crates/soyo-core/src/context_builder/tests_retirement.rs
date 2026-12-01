@@ -118,6 +118,7 @@ pub(crate) fn fixture(
             history,
             media: Default::default(),
             tools: Vec::new(),
+            allow_server_tools: true,
         },
         CountingIdentity {
             protocol,

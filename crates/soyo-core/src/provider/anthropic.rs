@@ -46,6 +46,7 @@ pub struct AnthropicModel {
     prompt_cache: bool,
     official_provider: bool,
     native_web_search: bool,
+    native_search_max_uses: u32,
     warmups: Mutex<BTreeMap<String, Arc<AsyncMutex<Option<Instant>>>>>,
 }
 impl AnthropicModel {
@@ -61,20 +62,30 @@ impl AnthropicModel {
             prompt_cache: false,
             official_provider: false,
             native_web_search: false,
+            native_search_max_uses: crate::web::DEFAULT_NATIVE_MAX_USES,
             warmups: Mutex::new(BTreeMap::new()),
         }
     }
     /// Declare the provider-native server web search tool for execution
     /// requests. Only the official Anthropic Messages endpoint implements the
     /// server tool; compatible endpoints keep the host fallback instead.
+    /// The declaration is bounded with `max_uses` because the provider, not
+    /// the host, executes and bills these searches.
     pub fn with_native_web_search(mut self, enabled: bool) -> Self {
         self.native_web_search = enabled;
+        self
+    }
+    /// Bound the provider-native search tool per request. Anthropic accepts
+    /// 1..=20 uses of `web_search_20250305`; the host default stays small.
+    pub fn with_native_search_max_uses(mut self, max_uses: u32) -> Self {
+        self.native_search_max_uses = max_uses;
         self
     }
     fn declares_native_web_search(&self, request: &ModelRequest) -> bool {
         self.native_web_search
             && self.official_provider
             && request.purpose == ModelPurpose::Execution
+            && request.allow_server_tools
     }
     /// Enable Anthropic ephemeral caching when the endpoint explicitly supports it.
     pub fn with_prompt_cache(mut self, enabled: bool) -> Self {
@@ -203,10 +214,12 @@ impl AnthropicModel {
             if native_search {
                 // The provider executes this tool and returns `server_tool_use`
                 // and `web_search_tool_result` blocks; the host never
-                // dispatches a call named `web_search` for it.
+                // dispatches a call named `web_search` for it. `max_uses`
+                // bounds the provider-side searches per request.
                 tools.push(json!({
                     "type": WEB_SEARCH_TOOL_TYPE,
                     "name": super::WEB_SEARCH_TOOL,
+                    "max_uses": self.native_search_max_uses,
                 }));
             }
             map.insert("tools".into(), Value::Array(tools));

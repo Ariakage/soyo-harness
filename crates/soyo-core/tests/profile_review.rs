@@ -217,6 +217,7 @@ async fn missing_review_profile_falls_back_and_execution_switch_is_rejected()
         history: vec![],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: false,
     };
     let error = match router.start(&request, &Never).await {
         Ok(_) => return Err("execution switched profile".into()),

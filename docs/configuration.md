@@ -269,14 +269,17 @@ request_timeout_ms = 20000
 max_response_bytes = 2097152
 max_content_chars = 262144
 
-# 搜索来源：auto（默认，provider 原生优先）、native（仅原生）、
-# endpoint（仅自定义 endpoint）。原生搜索只在 [web] enabled 为真且
-# 所选 profile 的协议支持时声明；auto 在原生不支持时回退到 endpoint，
-# native 不回退，endpoint 未配置 endpoint 时不注册搜索工具（仅保留 fetch_url）。
+# 搜索来源：auto（默认）、native（仅原生）、endpoint（仅自定义 endpoint）。
+# 原生搜索只在 [web] enabled 为真且所选 profile 的协议支持时声明；
+# auto 仅在 open = true 时选择原生（closed 白名单下回退 endpoint 或不注册），
+# native 不回退（closed 下显式选择同样生效），
+# endpoint 未配置 endpoint 时不注册搜索工具（仅保留 fetch_url）。
 # [web.search]
 # mode = "auto"
 # endpoint = "https://example.com/search"
 # max_results = 10
+# Anthropic server 工具每请求搜索次数上限（默认 5，1..=20）。
+# native_max_uses = 5
 
 [browser]
 enabled = false
@@ -391,13 +394,15 @@ max_upload_bytes = 8388608
 
 `web_search` 由 `[web.search].mode` 选择来源，且只在 `[web] enabled = true` 时声明：
 
-- `auto`（默认）：所选执行 profile 的协议支持 provider 原生搜索时使用原生工具；否则若配置了 `endpoint` 则使用宿主 endpoint；两者都没有时不注册 `web_search`（模型只看到 `fetch_url`）。
-- `native`：只使用 provider 原生搜索；协议不支持时不回退 endpoint，也不注册搜索工具。
+- `auto`（默认）：仅在 `[web] open = true` 时使用所选执行 profile 的 provider 原生搜索。`open = false`（精确白名单）下 `auto` 绝不选择原生搜索——白名单对 provider 侧执行没有约束力——此时若配置了 `endpoint` 则使用宿主 endpoint，否则不注册 `web_search`（模型只看到 `fetch_url`）。
+- `native`：只使用 provider 原生搜索；协议不支持时不回退 endpoint，也不注册搜索工具。显式选择时在 closed 模式下同样生效。
 - `endpoint`：只使用宿主 endpoint；省略 `endpoint` 时不注册搜索工具（保留 `fetch_url`，也是只读不搜索的配置方式）。
 
-provider 原生搜索的支持范围：`anthropic-messages` 需要 profile 设置 `anthropic_official_provider = true`（DeepSeek 等兼容端点不声明 server tool，`auto` 会回退到 endpoint）；`openai-responses` 使用 builtin `web_search`；`openai-chat-completions` 不支持原生搜索。`auto` 只在声明前按协议判断，不会在 provider 实际拒绝 builtin 工具后自动回退；OpenAI 兼容网关若拒绝该工具，请将 `mode` 设为 `endpoint` 并配置 endpoint。
+provider 原生搜索的支持范围：`anthropic-messages` 需要 profile 设置 `anthropic_official_provider = true`（DeepSeek 等兼容端点不声明 server tool，`auto` 会回退到 endpoint）；`openai-responses` 仅对官方 `https://api.openai.com/v1` 端点声明 builtin `web_search`——任何自定义 `base_url`（自建网关、第三方聚合）默认不具备 builtin 能力，`auto` 会回退到 endpoint 或不注册；确认真正支持该工具的网关可通过显式 `mode = "native"` 覆盖此 origin 判定。`openai-chat-completions` 不支持原生搜索。`auto` 不会在 provider 实际拒绝 builtin 工具后自动回退；不实现该工具的兼容网关请配置 `endpoint` 或保持 `mode = "endpoint"`。
 
-原生搜索由 provider 在服务端执行：查询、抓取与结果都发生在 provider 一侧，不经过本文所述的宿主 broker、DNS 固定、私网地址拒绝或 `allowed_origins` 校验；宿主只在 `[web] enabled` 与上述条件同时满足时声明工具。原生搜索的费用与结果数量由 provider 决定，`max_results` 只约束宿主 endpoint。结果以 provider 原生内容块（Anthropic `server_tool_use`／`web_search_tool_result`，OpenAI `web_search_call` 与 URL 引用）进入历史并在后续请求中原样重放，模型可看到 title／url 等来源信息；宿主不会把这些块当作本地工具调用执行。
+原生搜索由 provider 在服务端执行：查询、抓取与结果都发生在 provider 一侧，不经过本文所述的宿主 broker、DNS 固定、私网地址拒绝或 `allowed_origins` 校验；宿主只在 `[web] enabled` 与上述条件同时满足时声明工具。声明本身是有界的：Anthropic 的 `web_search_20250305` 携带 `max_uses`（由 `[web.search].native_max_uses` 配置，默认 5、允许 1..=20）；OpenAI 的 builtin 工具线缆格式没有每请求次数上限，声明固定 `search_context_size: "low"` 以约束每次搜索的抓取范围。provider 上报的服务端工具用量暂未计入 Run 计量，`max_results` 只约束宿主 endpoint。结果以 provider 原生内容块（Anthropic `server_tool_use`／`web_search_tool_result`，OpenAI `web_search_call` 与 URL 引用）进入历史并在后续请求中原样重放，模型可看到 title／url 等来源信息；宿主不会把这些块当作本地工具调用执行。
+
+Manual Approval 权限模式下不声明任何 provider 原生工具：服务端工具由 provider 执行、不经宿主派发，逐次审批无法约束它。此时 `auto` 解析为宿主 endpoint（若配置）或不注册，显式 `native` 解析为不注册（不回退 endpoint）；宿主 endpoint 工具照常注册并逐次审批。
 
 工具名映射：Anthropic 的 endpoint 工具名保持 `web_search`；`openai-responses` 与 `openai-chat-completions` 把宿主 endpoint 工具在线上声明为 `web_search_endpoint`，解析调用与重放历史时恢复为 `web_search`，避免与 provider 保留的 `web_search` 名冲突。原生搜索启用时使用 `web_search` 的 provider 工具并抑制同名的宿主工具。
 

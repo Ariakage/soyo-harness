@@ -109,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         history: vec![HistoryItem::UserText("Reply with OK.".into())],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     };
     let direct = turn(model.as_ref(), &request).await;
     match direct {

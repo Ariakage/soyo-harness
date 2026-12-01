@@ -73,14 +73,18 @@ impl ResponsesModel {
         if !self.compatibility.omit_reasoning_include {
             map.insert("include".into(), json!(["reasoning.encrypted_content"]));
         }
-        let native_search = self.native_web_search && request.purpose == ModelPurpose::Execution;
+        let native_search = self.native_web_search
+            && request.purpose == ModelPurpose::Execution
+            && request.allow_server_tools;
         if native_search || !request.tools.is_empty() {
             let mut tools = Vec::new();
             if native_search {
                 // The provider executes the builtin tool; any host endpoint
                 // `web_search` tool is suppressed for this request so the
-                // reserved name belongs only to the provider tool.
-                tools.push(json!({"type":"web_search"}));
+                // reserved name belongs only to the provider tool. The wire
+                // format has no per-request search-count limit, so use is
+                // bounded with the smallest search context instead.
+                tools.push(json!({"type":"web_search","search_context_size":"low"}));
             }
             for tool in &request.tools {
                 if native_search && tool.name == super::WEB_SEARCH_TOOL {

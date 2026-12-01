@@ -278,6 +278,7 @@ impl Fixture {
                 ],
                 media: Default::default(),
                 tools: Vec::new(),
+                allow_server_tools: false,
             },
             identity: CountingIdentity {
                 protocol,

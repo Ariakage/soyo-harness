@@ -574,6 +574,48 @@ async fn empty_completed_model_response_is_not_success() -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[tokio::test]
+async fn server_tools_are_allowed_only_outside_manual_approval()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Manual Approval cannot approve a provider-executed tool call, so the
+    // runtime must mark such requests so adapters keep server tools
+    // undeclared; other permission modes allow them.
+    let temp = support::temp_workspace()?;
+    let (mut session, run) = fixture(temp.path(), PermissionMode::Manual);
+    let model = Arc::new(FakeModel::new(vec![vec![HistoryItem::AssistantText(
+        "done".into(),
+    )]]));
+    let mut runtime = runtime(
+        temp.path(),
+        run,
+        model.clone(),
+        Arc::new(MemoryStore::default()),
+        Arc::new(NoCancel),
+    )?;
+    let result = runtime.run(&mut session).await?;
+    assert_eq!(result.status, RunStatus::Completed);
+    let seen = model.seen.lock().map_err(|_| "lock")?;
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].allow_server_tools);
+
+    let (mut session, run) = fixture(temp.path(), PermissionMode::Auto);
+    let model = Arc::new(FakeModel::new(vec![vec![HistoryItem::AssistantText(
+        "done".into(),
+    )]]));
+    let mut runtime = runtime(
+        temp.path(),
+        run,
+        model.clone(),
+        Arc::new(MemoryStore::default()),
+        Arc::new(NoCancel),
+    )?;
+    runtime.run(&mut session).await?;
+    let seen = model.seen.lock().map_err(|_| "lock")?;
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].allow_server_tools);
+    Ok(())
+}
+
 struct SwitchingModel {
     modes: Mutex<Option<soyo_core::runtime::RuntimeHandle>>,
     count: std::sync::atomic::AtomicUsize,

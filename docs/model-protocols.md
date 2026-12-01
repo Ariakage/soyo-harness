@@ -53,8 +53,10 @@ Prompt Caching 默认关闭以保持与兼容端点（例如 DeepSeek Anthropic 
 D-122／D-123 的 provider 原生搜索由各协议适配器按 `[web] enabled` 与 `[web.search].mode` 声明，只用于 Execution 请求：
 
 - `openai-chat-completions` 不支持原生搜索；宿主 endpoint 工具在线上声明为 `web_search_endpoint`，解析与历史重放恢复为 `web_search`。
-- `openai-responses` 可声明 builtin `{"type":"web_search"}`。响应中的 `web_search_call` output item 与文本 `url_citation` 注解原样保存并在后续请求重放；`response.web_search_call.*` 与 `response.output_text.annotation.added` 流事件被接受。启用原生搜索时抑制宿主 endpoint 工具，端点工具在线上仍为 `web_search_endpoint`。
-- `anthropic-messages` 仅当 `anthropic_official_provider = true` 时声明 server-side `web_search_20250305`。响应中的 `server_tool_use`、`web_search_tool_result`（结果或错误）和文本 `citations_delta` 被保留并重放；已有可见文本时 `pause_turn` 作为本轮结束原因接受（不实现无文本续写）。原生搜索启用时抑制宿主 endpoint 工具；endpoint 模式保持 `web_search` 名称。
+- `openai-responses` 仅对官方 `https://api.openai.com/v1` 端点声明 builtin `{"type":"web_search"}`（自定义 `base_url` 默认不声明，显式 `mode = "native"` 可覆盖），声明固定 `search_context_size: "low"`。响应中的 `web_search_call` output item 与文本 `url_citation` 注解原样保存并在后续请求重放；`response.web_search_call.*` 与 `response.output_text.annotation.added` 流事件被接受。启用原生搜索时抑制宿主 endpoint 工具，端点工具在线上仍为 `web_search_endpoint`。
+- `anthropic-messages` 仅当 `anthropic_official_provider = true` 时声明 server-side `web_search_20250305`，声明带 `max_uses`（默认 5，`[web.search].native_max_uses` 可调）。响应中的 `server_tool_use`、`web_search_tool_result`（结果或错误）和文本 `citations_delta` 被保留并重放；`stop_reason = "pause_turn"` 按续写处理：已接收内容块作为 assistant 前缀原样重放，立即发起下一次请求（计入共享模型请求预算与续写上限），配对校验仅在暂停时放行「最后一个 `server_tool_use` 尚无结果块」，流式与非流式一致。原生搜索启用时抑制宿主 endpoint 工具；endpoint 模式保持 `web_search` 名称。
+
+两种原生搜索均不适用于 Manual Approval：服务端工具不经宿主派发、逐次审批无法约束，Manual 下不声明（`auto` 回退宿主 endpoint 或不注册，显式 `native` 不注册且不回退）。
 
 原生搜索由 provider 执行，宿主不派发本地工具调用，也不经过宿主 web broker 的 DNS／私网／origin 防护；这些防护继续约束 `fetch_url` 与 endpoint 搜索。模式、回退顺序和费用边界见[配置](configuration.md#web-搜索来源websearch)。
 

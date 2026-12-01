@@ -56,11 +56,14 @@ fn invalid_config(message: &'static str) -> BoundaryError {
 
 /// Where the model-facing `web_search` tool comes from.
 ///
-/// `Auto` prefers the provider-native search tool when the selected profile's
-/// protocol executes it, then falls back to the host endpoint when one is
-/// configured, and otherwise registers no search tool at all. `Native` never
-/// falls back to the endpoint. `Endpoint` forces the host endpoint and is also
-/// how a configuration keeps `fetch_url` without any search tool.
+/// `Auto` prefers the provider-native search tool only when open web reading is
+/// enabled (`[web] open = true`): a closed origin allowlist must keep its exact
+/// semantics, and provider-native search cannot honor it. Closed mode falls
+/// back to the host endpoint when one is configured, and otherwise registers
+/// no search tool at all. `Native` selects provider-native search even in
+/// closed mode (an explicit opt-in) and never falls back to the endpoint.
+/// `Endpoint` forces the host endpoint and is also how a configuration keeps
+/// `fetch_url` without any search tool.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebSearchMode {
@@ -80,13 +83,27 @@ pub enum WebSearchSource {
 /// Search over a host-configured endpoint remains available under an allowed
 /// origin. The endpoint path is fixed; query parameters are host-generated.
 /// `mode` additionally selects provider-native search when the profile's
-/// protocol supports it.
+/// protocol supports it; `native_max_uses` bounds the Anthropic server tool
+/// per request (the OpenAI builtin tool has no count limit in its wire
+/// format, so it is bounded with `search_context_size: "low"` instead).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebSearchSettings {
     pub mode: WebSearchMode,
     pub endpoint: String,
     pub max_results: usize,
+    /// Upper bound on provider-side searches per request when the
+    /// `web_search_20250305` server tool is declared. Kept small because the
+    /// provider, not the host, executes and bills these searches.
+    #[serde(default = "default_native_max_uses")]
+    pub native_max_uses: u32,
+}
+/// Conservative default bound for provider-native searches per request.
+pub const DEFAULT_NATIVE_MAX_USES: u32 = 5;
+/// Anthropic accepts at most 20 uses of the server search tool per request.
+pub const MAX_NATIVE_MAX_USES: u32 = 20;
+fn default_native_max_uses() -> u32 {
+    DEFAULT_NATIVE_MAX_USES
 }
 impl Default for WebSearchSettings {
     fn default() -> Self {
@@ -94,6 +111,7 @@ impl Default for WebSearchSettings {
             mode: WebSearchMode::Auto,
             endpoint: String::new(),
             max_results: DEFAULT_SEARCH_RESULTS,
+            native_max_uses: DEFAULT_NATIVE_MAX_USES,
         }
     }
 }
@@ -154,6 +172,13 @@ impl WebSettings {
         }
         if self.allowed_origins.len() > 64 {
             return Err(invalid_config("Web origin allowlist is too large"));
+        }
+        if let Some(search) = &self.search
+            && (search.native_max_uses == 0 || search.native_max_uses > MAX_NATIVE_MAX_USES)
+        {
+            return Err(invalid_config(
+                "Native search max uses must be between 1 and 20",
+            ));
         }
         // Reuse the network broker's origin policy instead of maintaining a
         // second interpretation: it parses exact origins and requires a
@@ -233,20 +258,22 @@ impl WebSettings {
     /// executes the provider-native search tool or does not. Disabled web
     /// access always resolves to no search at all; native search is never
     /// declared outside `[web] enabled = true`.
+    ///
+    /// Closed mode (`open = false`) never selects native search under the
+    /// default `auto` mode: a closed origin allowlist cannot constrain a
+    /// provider-side search, so `auto` resolves to the host endpoint when one
+    /// is configured and otherwise registers no search tool. Native search in
+    /// `auto` requires `open = true`; explicit `mode = "native"` opts in even
+    /// in closed mode and never falls back to the endpoint.
     pub fn search_source(&self, native_supported: bool) -> Option<WebSearchSource> {
         if !self.enabled {
             return None;
         }
-        let mode = self
-            .search
-            .as_ref()
-            .map_or(WebSearchMode::Auto, |search| search.mode);
-        let endpoint = self
-            .search
-            .as_ref()
-            .is_some_and(WebSearchSettings::endpoint_configured);
+        let search = self.search.as_ref();
+        let mode = search.map_or(WebSearchMode::Auto, |search| search.mode);
+        let endpoint = search.is_some_and(WebSearchSettings::endpoint_configured);
         match mode {
-            WebSearchMode::Auto if native_supported => Some(WebSearchSource::Native),
+            WebSearchMode::Auto if native_supported && self.open => Some(WebSearchSource::Native),
             WebSearchMode::Auto if endpoint => Some(WebSearchSource::Endpoint),
             WebSearchMode::Native if native_supported => Some(WebSearchSource::Native),
             WebSearchMode::Endpoint if endpoint => Some(WebSearchSource::Endpoint),
@@ -1351,9 +1378,24 @@ mod tests {
         let settings: WebSearchSettings = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(settings.mode, WebSearchMode::Auto);
         assert!(!settings.endpoint_configured());
+        assert_eq!(settings.native_max_uses, DEFAULT_NATIVE_MAX_USES);
+        let bounded: WebSearchSettings = serde_json::from_str(r#"{"native_max_uses": 3}"#).unwrap();
+        assert_eq!(bounded.native_max_uses, 3);
         let native: WebSearchSettings = serde_json::from_str(r#"{"mode":"native"}"#).unwrap();
         assert_eq!(native.mode, WebSearchMode::Native);
         assert!(serde_json::from_str::<WebSearchSettings>(r#"{"mode":"remote"}"#).is_err());
+        for uses in [0, MAX_NATIVE_MAX_USES + 1] {
+            let invalid = WebSettings {
+                enabled: true,
+                allowed_origins: vec!["https://example.com".into()],
+                search: Some(WebSearchSettings {
+                    native_max_uses: uses,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(invalid.validate().is_err());
+        }
     }
 
     #[test]
@@ -1368,20 +1410,28 @@ mod tests {
             search: Some(endpoint.clone()),
             ..Default::default()
         };
+        // Closed mode (`open = false`) never selects native search under the
+        // default `auto` mode; the origin allowlist keeps its exact semantics.
         assert_eq!(
             endpoint_only.search_source(true),
-            Some(WebSearchSource::Native)
+            Some(WebSearchSource::Endpoint)
         );
         assert_eq!(
             endpoint_only.search_source(false),
             Some(WebSearchSource::Endpoint)
         );
+        let open = WebSettings {
+            open: true,
+            ..endpoint_only.clone()
+        };
+        assert_eq!(open.search_source(true), Some(WebSearchSource::Native));
+        assert_eq!(open.search_source(false), Some(WebSearchSource::Endpoint));
         let forced_endpoint = WebSettings {
             search: Some(WebSearchSettings {
                 mode: WebSearchMode::Endpoint,
                 ..endpoint.clone()
             }),
-            ..endpoint_only.clone()
+            ..open.clone()
         };
         assert_eq!(
             forced_endpoint.search_source(true),
@@ -1399,20 +1449,25 @@ mod tests {
             Some(WebSearchSource::Native)
         );
         assert_eq!(forced_native.search_source(false), None);
-        // `[web.search]` is optional; auto still prefers native search when the
-        // profile supports it, and registers nothing when it does not.
+        // `[web.search]` is optional; open mode still prefers native search
+        // when the profile supports it, closed mode registers nothing.
         let native_only = WebSettings {
             search: None,
-            ..endpoint_only.clone()
+            ..open.clone()
         };
         assert_eq!(
             native_only.search_source(true),
             Some(WebSearchSource::Native)
         );
         assert_eq!(native_only.search_source(false), None);
+        let closed_native_only = WebSettings {
+            search: None,
+            ..endpoint_only.clone()
+        };
+        assert_eq!(closed_native_only.search_source(true), None);
         let disabled = WebSettings {
             enabled: false,
-            ..endpoint_only
+            ..open
         };
         assert_eq!(disabled.search_source(true), None);
         assert_eq!(disabled.search_source(false), None);

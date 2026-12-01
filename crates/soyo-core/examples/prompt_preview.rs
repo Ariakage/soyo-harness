@@ -160,6 +160,7 @@ fn execution_request(
         history,
         media: Default::default(),
         tools,
+        allow_server_tools: true,
     };
     let request = preview_context(request)?;
     request_value(&request, sections, Some(bundle.fingerprint))
@@ -486,6 +487,7 @@ fn compact_request() -> Result<Value, Box<dyn std::error::Error>> {
         history: vec![HistoryItem::UserText(source_data.to_string())],
         media: Default::default(),
         tools: Vec::new(),
+        allow_server_tools: true,
     };
     let fingerprint = digest(compaction::COMPACT_INSTRUCTIONS);
     request_value(&request, vec!["compact"], Some(fingerprint))
@@ -509,6 +511,7 @@ fn review_request() -> Result<Value, Box<dyn std::error::Error>> {
         history: vec![HistoryItem::UserText(review_data.to_string())],
         media: Default::default(),
         tools: Vec::new(),
+        allow_server_tools: true,
     };
     let fingerprint = digest(prompt::review_instructions());
     request_value(&request, vec!["review"], Some(fingerprint))

@@ -478,6 +478,7 @@ pub(crate) async fn review_operation_routed(
             history: payload_history.clone(),
             media: Default::default(),
             tools: vec![],
+            allow_server_tools: false,
         };
         let estimated_input_tokens = crate::context_builder::conservative_request_tokens(&probe)?;
         let reqs = RouteRequirements {
@@ -558,6 +559,7 @@ pub(crate) async fn review_operation_routed(
                 history: payload_history.clone(),
                 media: Default::default(),
                 tools: vec![],
+                allow_server_tools: false,
             };
             let started = Instant::now();
             let mut received = false;
@@ -666,6 +668,7 @@ pub(crate) async fn review_operation_routed(
             history: payload_history.clone(),
             media: Default::default(),
             tools: vec![],
+            allow_server_tools: false,
         };
         let started = Instant::now();
         let mut received = false;

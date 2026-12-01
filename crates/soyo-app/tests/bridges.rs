@@ -263,6 +263,7 @@ async fn dynamic_event_registry_buffers_split_text_and_refreshes_before_delivery
         history: vec![],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     };
     let cancel = RunCancellation::new();
     let mut stream = model.start(&request, &cancel).await.unwrap();

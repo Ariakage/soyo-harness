@@ -43,6 +43,7 @@ fn request(profile: &str, purpose: ModelPurpose) -> ModelRequest {
         history: vec![HistoryItem::UserText("hello".into())],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn response(protocol: ModelProtocol) -> String {

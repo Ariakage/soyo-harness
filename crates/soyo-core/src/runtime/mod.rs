@@ -1476,6 +1476,7 @@ impl AgentRuntime {
                 history: probe_history,
                 media: Default::default(),
                 tools: tools.clone(),
+                allow_server_tools: self.server_tools_allowed(),
             };
             let estimated_input_tokens =
                 crate::context_builder::conservative_request_tokens(&probe)?;
@@ -1591,6 +1592,9 @@ impl AgentRuntime {
             history,
             media: Default::default(),
             tools,
+            // Manual Approval cannot approve a provider-executed tool call, so
+            // server-side search tools stay undeclared for such runs.
+            allow_server_tools: self.server_tools_allowed(),
         };
         let mut request = self
             .context_request(
@@ -1742,6 +1746,13 @@ impl AgentRuntime {
             self.commit_partial_history(session, combined).await?;
         }
         Err(err)
+    }
+
+    /// Provider-executed tools are declared only outside Manual Approval: a
+    /// server-side tool call never reaches the host dispatcher, so per-call
+    /// approval cannot constrain it.
+    fn server_tools_allowed(&self) -> bool {
+        self.run.permissions != crate::contract::PermissionMode::Manual
     }
 
     async fn model_turn(&self, session: &mut Session) -> Result<Vec<HistoryItem>, BoundaryError> {

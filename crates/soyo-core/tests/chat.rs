@@ -76,6 +76,7 @@ fn request() -> ModelRequest {
         history: vec![HistoryItem::UserText("hi".into())],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn chunk(delta: Value, finish: Value) -> Value {

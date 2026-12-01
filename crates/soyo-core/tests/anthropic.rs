@@ -76,6 +76,7 @@ fn request() -> ModelRequest {
         history: vec![HistoryItem::UserText("hi".into())],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn event(kind: &str, mut data: Value) -> Value {
@@ -1592,6 +1593,86 @@ async fn native_web_search_is_declared_only_for_the_official_provider()
     assert!(
         body.get("tools").is_none(),
         "review requests declare no tools"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_web_search_is_bounded_and_excluded_under_manual_approval()
+-> Result<(), Box<dyn std::error::Error>> {
+    // A provider-executed search is bounded with `max_uses`; the default
+    // keeps a conservative five searches per request.
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let native = body["tools"]
+        .as_array()
+        .ok_or("missing tools")?
+        .iter()
+        .find(|tool| tool["type"] == "web_search_20250305")
+        .ok_or("missing native web search tool")?;
+    assert_eq!(native["max_uses"], 5);
+
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true)
+    .with_native_search_max_uses(3);
+    let mut req = request();
+    req.tools.push(fixture_tool("read_file"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let native = body["tools"]
+        .as_array()
+        .ok_or("missing tools")?
+        .iter()
+        .find(|tool| tool["type"] == "web_search_20250305")
+        .ok_or("missing native web search tool")?;
+    assert_eq!(native["max_uses"], 3);
+
+    // Manual Approval cannot approve a server-side tool call, so the server
+    // tool stays undeclared even on a capable official profile.
+    let response = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}).to_string();
+    let (url, requests) = fixture::server(vec![("application/json", response)])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut req = request();
+    req.allow_server_tools = false;
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["type"] != "web_search_20250305"),
+        "server-side tools stay undeclared under Manual Approval"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "web_search" && tool.get("input_schema").is_some()),
+        "the host endpoint tool keeps its normal declaration instead"
     );
     Ok(())
 }

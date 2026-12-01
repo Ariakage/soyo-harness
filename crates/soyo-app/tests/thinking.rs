@@ -73,6 +73,7 @@ fn request(id: &str) -> ModelRequest {
         history: vec![],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn thought(text: impl Into<String>) -> ModelUpdate {

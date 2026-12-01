@@ -477,6 +477,7 @@ async fn recovered_tool_pairs_remain_valid_for_all_three_provider_protocols()
             history: recovered.history,
             media: Default::default(),
             tools: vec![],
+            allow_server_tools: true,
         };
         let mut stream = model.start(&req, &Never).await?;
         loop {

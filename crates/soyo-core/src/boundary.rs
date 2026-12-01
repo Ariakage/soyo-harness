@@ -37,6 +37,11 @@ pub struct ModelRequest {
     /// Host-verified durable media snapshots, keyed by references in history.
     pub media: Arc<crate::media::MediaAttachments>,
     pub tools: Vec<ToolDefinition>,
+    /// Whether provider-executed (server-side) tools may be declared for this
+    /// request. Manual Approval cannot approve a server-side tool call, so the
+    /// runtime sets this to `false` and adapters must not declare their
+    /// native tools for such requests.
+    pub allow_server_tools: bool,
 }
 impl ModelRequest {
     /// Combine system instructions for providers without content-block support.

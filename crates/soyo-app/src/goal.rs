@@ -175,6 +175,7 @@ pub async fn plan_goal(
         )],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: false,
     };
     let (text, usage, requests_made) = if config.routing.enabled {
         let coord = super::routing_coordinator(config, None);
@@ -277,6 +278,7 @@ pub async fn verify_manual_evidence(
         )],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: false,
     };
     let (text, usage) =
         complete_text(model, request, config, cancel, VERIFY_RESPONSE_LIMIT).await?;

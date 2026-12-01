@@ -75,6 +75,7 @@ fn request() -> ModelRequest {
         history: vec![HistoryItem::UserText("hi".into())],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn event(kind: &str, fields: Value) -> Value {
@@ -1139,6 +1140,9 @@ async fn native_web_search_declaration_suppresses_the_host_endpoint_tool()
     let body = requests.recv_timeout(Duration::from_secs(1))?;
     let tools = body["tools"].as_array().ok_or("missing tools")?;
     assert_eq!(tools[0]["type"], "web_search");
+    // The wire format has no per-request count limit for the builtin tool, so
+    // the declaration is bounded with the smallest search context instead.
+    assert_eq!(tools[0]["search_context_size"], "low");
     assert_eq!(tools[0].get("name"), None);
     assert!(tools.iter().any(|tool| tool["name"] == "read_file"));
     assert!(
@@ -1158,6 +1162,34 @@ async fn native_web_search_declaration_suppresses_the_host_endpoint_tool()
     collect(&model, &req).await?;
     let body = requests.recv_timeout(Duration::from_secs(1))?;
     assert_eq!(body["tools"][0]["name"], "web_search_endpoint");
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_approval_excludes_the_native_builtin_tool() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Manual Approval cannot approve a server-side tool call, so the adapter
+    // must not declare the builtin `web_search` for such requests; the host
+    // endpoint tool keeps its reserved-name mapping instead.
+    let (url, requests) =
+        fixture::server(vec![("application/json", completed(vec![message("ok")]))])?;
+    let model = ResponsesModel::new(
+        transport(url)?,
+        settings(false),
+        ResponsesCompatibility::default(),
+    )
+    .with_native_web_search(true);
+    let mut req = request();
+    req.allow_server_tools = false;
+    req.tools.push(fixture_tool("web_search"));
+    collect(&model, &req).await?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let tools = body["tools"].as_array().ok_or("missing tools")?;
+    assert!(
+        !tools.iter().any(|tool| tool["type"] == "web_search"),
+        "server-side tools stay undeclared under Manual Approval"
+    );
+    assert_eq!(tools[0]["name"], "web_search_endpoint");
     Ok(())
 }
 

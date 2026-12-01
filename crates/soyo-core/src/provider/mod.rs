@@ -409,6 +409,7 @@ mod tests {
             history: vec![],
             media: Default::default(),
             tools: vec![],
+            allow_server_tools: true,
         }
     }
 

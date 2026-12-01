@@ -73,6 +73,7 @@ fn request() -> ModelRequest {
         history: vec![],
         media: Default::default(),
         tools: vec![],
+        allow_server_tools: true,
     }
 }
 fn host(key: &str, value: Value) -> HistoryItem {

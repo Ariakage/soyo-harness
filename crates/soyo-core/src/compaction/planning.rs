@@ -628,6 +628,7 @@ pub(super) fn request_for(
         )?)],
         media: Default::default(),
         tools: Vec::new(),
+        allow_server_tools: false,
     })
 }
 

@@ -256,6 +256,7 @@ async fn model_turn(
             history,
             media: Default::default(),
             tools: available_tools,
+            allow_server_tools: control.run.permissions != crate::contract::PermissionMode::Manual,
         };
         let started = Instant::now();
         let mut partial = String::new();

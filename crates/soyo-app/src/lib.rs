@@ -208,7 +208,6 @@ pub(crate) fn model(
             }
             let scope = soyo_core::credentials::CredentialScope::for_mcp(
                 server_id.clone(),
-                &p.base_url,
                 Default::default(),
             )?;
             let registry = Arc::new(soyo_core::credentials::SecretRegistry::default());
@@ -262,7 +261,9 @@ pub(crate) fn model(
     };
     // Provider-native search is declared only when web access is enabled and
     // the selected mode resolves to the native source for this profile's
-    // protocol. Compatible endpoints keep the host endpoint fallback instead.
+    // protocol: `auto` only under `[web] open = true`, or an explicit
+    // `mode = "native"`. Closed-mode `auto` keeps the host endpoint fallback.
+    // Manual Approval is excluded per request via `allow_server_tools`.
     let native_web_search = matches!(
         config
             .web
@@ -272,6 +273,13 @@ pub(crate) fn model(
             )),
         Some(soyo_core::web::WebSearchSource::Native)
     );
+    let native_search_max_uses = config
+        .web
+        .search
+        .as_ref()
+        .map_or(soyo_core::web::DEFAULT_NATIVE_MAX_USES, |search| {
+            search.native_max_uses
+        });
     Ok(match p.protocol {
         Protocol::ChatCompletions => Arc::new(ChatModel::new(
             t,
@@ -303,7 +311,8 @@ pub(crate) fn model(
             )
             .with_prompt_cache(anthropic_prompt_cache || p.anthropic_official_provider)
             .with_official_provider(p.anthropic_official_provider)
-            .with_native_web_search(native_web_search),
+            .with_native_web_search(native_web_search)
+            .with_native_search_max_uses(native_search_max_uses),
         ),
     })
 }
@@ -682,10 +691,13 @@ pub fn build_runtime_with_health(
         runtime = runtime.with_output_store(outputs)?;
     }
     if config.web.enabled {
+        // Manual Approval cannot approve a provider-executed search, so the
+        // native source never resolves for such runs; the host endpoint stays
+        // registered as the `auto` fallback instead.
         let native_supported = soyo_core::web::native_search_supported(
             selected.protocol,
             selected.anthropic_official_provider,
-        );
+        ) && launch.permissions != PermissionMode::Manual;
         runtime = runtime.with_web_native(config.web.clone(), native_supported)?;
     }
     let memory_root = config.memory_root()?;
