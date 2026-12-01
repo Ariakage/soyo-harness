@@ -119,6 +119,9 @@ async fn combined_reasoning_and_visible_deltas_are_delivered_independently()
             Some(ModelUpdate::OutputLimitTruncated { .. }) => {
                 return Err("unexpected output limit truncation".into());
             }
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                return Err("unexpected paused server tool turn".into());
+            }
             Some(ModelUpdate::Progress) => {}
             None => return Err("missing completion".into()),
         }
@@ -150,6 +153,9 @@ async fn collect(
             Some(ModelUpdate::Finished { items, usage }) => return Ok((items, usage, text)),
             Some(ModelUpdate::OutputLimitTruncated { .. }) => {
                 return Err("unexpected output limit truncation".into());
+            }
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                return Err("unexpected paused server tool turn".into());
             }
             None => return Err("missing finished event".into()),
         }

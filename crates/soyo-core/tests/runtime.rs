@@ -585,14 +585,14 @@ async fn server_tools_are_allowed_only_outside_manual_approval()
     let model = Arc::new(FakeModel::new(vec![vec![HistoryItem::AssistantText(
         "done".into(),
     )]]));
-    let mut runtime = runtime(
+    let mut manual_runtime = runtime(
         temp.path(),
         run,
         model.clone(),
         Arc::new(MemoryStore::default()),
         Arc::new(NoCancel),
     )?;
-    let result = runtime.run(&mut session).await?;
+    let result = manual_runtime.run(&mut session).await?;
     assert_eq!(result.status, RunStatus::Completed);
     let seen = model.seen.lock().map_err(|_| "lock")?;
     assert_eq!(seen.len(), 1);
@@ -602,14 +602,14 @@ async fn server_tools_are_allowed_only_outside_manual_approval()
     let model = Arc::new(FakeModel::new(vec![vec![HistoryItem::AssistantText(
         "done".into(),
     )]]));
-    let mut runtime = runtime(
+    let mut auto_runtime = runtime(
         temp.path(),
         run,
         model.clone(),
         Arc::new(MemoryStore::default()),
         Arc::new(NoCancel),
     )?;
-    runtime.run(&mut session).await?;
+    auto_runtime.run(&mut session).await?;
     let seen = model.seen.lock().map_err(|_| "lock")?;
     assert_eq!(seen.len(), 1);
     assert!(seen[0].allow_server_tools);
@@ -3095,8 +3095,10 @@ async fn paused_server_tool_turn_continues_with_verbatim_prefix()
         },
         HistoryItem::AssistantText("Searching.".into()),
     ];
+    // Every request pauses: the initial attempt plus three continuations
+    // exhaust the continuation cap and fail the run closed.
     let model = Arc::new(PausedModel {
-        turns: Mutex::new(VecDeque::from(vec![pause_items])),
+        turns: Mutex::new(VecDeque::from(vec![pause_items; 4])),
         seen: Mutex::new(vec![]),
     });
     let store = Arc::new(MemoryStore::default());
@@ -3133,11 +3135,20 @@ async fn paused_server_tool_turn_continues_with_verbatim_prefix()
         )),
         "assistant text prefix must be replayed on the continuation request"
     );
-    let user_texts = continued
-        .history
-        .iter()
-        .filter(|item| matches!(item, HistoryItem::UserText(_)))
-        .count();
-    assert_eq!(user_texts, 1, "no continuation nudge is injected");
+    let user_texts = |request: &ModelRequest| {
+        request
+            .history
+            .iter()
+            .filter(|item| matches!(item, HistoryItem::UserText(_)))
+            .count()
+    };
+    let baseline = user_texts(&seen[0]);
+    for request in seen.iter() {
+        assert_eq!(
+            user_texts(request),
+            baseline,
+            "no continuation nudge is injected"
+        );
+    }
     Ok(())
 }

@@ -302,6 +302,15 @@ async fn model_turn(
                     Some(ModelUpdate::OutputLimitTruncated { .. }) => {
                         return Err(error("output_limit", "provider output limit reached"));
                     }
+                    // This test-only loop implements no continuation path; a
+                    // paused server-tool turn fails closed instead of
+                    // returning half an answer.
+                    Some(ModelUpdate::ServerToolPaused { .. }) => {
+                        return Err(error(
+                            "invalid_model_response",
+                            "provider paused a server tool turn",
+                        ));
+                    }
                     None => {
                         return Err(error(
                             "incomplete_model_response",

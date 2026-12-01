@@ -246,6 +246,9 @@ async fn collect(
                 ModelUpdate::Finished { items, usage }
                 | ModelUpdate::OutputLimitTruncated { items, usage },
             ) => return Ok((items, usage, text)),
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                return Err("unexpected paused server tool turn".into());
+            }
             None => return Err("missing completion".into()),
         }
     }
@@ -1915,15 +1918,18 @@ async fn pause_turn_streaming_after_an_open_server_tool_continues_the_turn()
         block_stop(1),
     ];
     paused_events.extend(stop("pause_turn"));
-    let finished = json!({
-        "role":"assistant",
-        "stop_reason":"end_turn",
-        "content":[{"type":"text","text":"Rust is a language."}]
-    })
-    .to_string();
+    // The model is configured for streaming, so the continuation request also
+    // receives an event stream.
+    let mut done_events = vec![
+        start(),
+        block_start(0, json!({"type":"text","text":""})),
+        delta(0, json!({"type":"text_delta","text":"Rust is a language."})),
+        block_stop(0),
+    ];
+    done_events.extend(stop("end_turn"));
     let (url, _) = fixture::server(vec![
         ("text/event-stream", sse(&paused_events)),
-        ("application/json", finished),
+        ("text/event-stream", sse(&done_events)),
     ])?;
     let model = AnthropicModel::new(transport(url)?, settings(true), AnthropicVersion::default())
         .with_official_provider(true)

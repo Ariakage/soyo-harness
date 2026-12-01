@@ -155,6 +155,9 @@ async fn public_reasoning_deltas_exclude_encrypted_native_content()
             Some(ModelUpdate::OutputLimitTruncated { .. }) => {
                 return Err("unexpected output limit truncation".into());
             }
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                return Err("unexpected paused server tool turn".into());
+            }
             Some(ModelUpdate::Progress) => {}
             None => return Err("missing completion".into()),
         }
@@ -504,6 +507,9 @@ async fn collect(
             Some(ModelUpdate::Finished { items, usage }) => return Ok((items, usage, text)),
             Some(ModelUpdate::OutputLimitTruncated { .. }) => {
                 return Err("unexpected output limit truncation".into());
+            }
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                return Err("unexpected paused server tool turn".into());
             }
             None => return Err("missing completion".into()),
         }
