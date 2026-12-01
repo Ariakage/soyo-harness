@@ -257,6 +257,9 @@ Web 读取与浏览器默认关闭。配置加载执行严格校验，未知字�
 ```toml
 [web]
 enabled = false
+# 允许任意公开 HTTP(S) origin；开启后 allowed_origins 可留空。DNS 固定、
+# 私有/回环地址与混合应答仍被完整拒绝。默认关闭（仅白名单模式）。
+open = false
 # 精确 origin，包含 scheme 与显式端口（如需要）。
 allowed_origins = ["https://example.com"]
 # 仅用于开发回环测试，必须同时出现在 allowed_origins。

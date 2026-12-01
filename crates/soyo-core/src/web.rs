@@ -75,6 +75,10 @@ impl Default for WebSearchSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct WebSettings {
     pub enabled: bool,
+    /// Allow any public HTTP(S) origin. Exact-origin entries stay optional
+    /// (`allowed_origins` then only matters as documentation/tests); the
+    /// network broker still applies full DNS and private-address checks.
+    pub open: bool,
     pub allowed_origins: Vec<String>,
     pub localhost_development_origin: Option<String>,
     pub max_redirects: usize,
@@ -87,6 +91,7 @@ impl Default for WebSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            open: false,
             allowed_origins: Vec::new(),
             localhost_development_origin: None,
             max_redirects: MAX_REDIRECTS,
@@ -117,6 +122,7 @@ impl WebSettings {
         // development origin to be an explicit loopback allowlist member.
         crate::network::BrokerPolicy {
             allowed_origins: self.allowed_origins.clone(),
+            public_web: self.open,
             localhost_development_origin: self.localhost_development_origin.clone(),
             ..Default::default()
         }
@@ -128,9 +134,9 @@ impl WebSettings {
             .map(|origin| NormalizedOrigin::parse(origin))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| invalid_config("Web origin allowlist contains an invalid origin"))?;
-        if self.enabled && origins.is_empty() {
+        if self.enabled && origins.is_empty() && !self.open {
             return Err(invalid_config(
-                "Enabled web reading requires an explicit origin allowlist",
+                "Enabled web reading requires an explicit origin allowlist or open = true",
             ));
         }
         let development = self
@@ -161,7 +167,7 @@ impl WebSettings {
             }
             let target = normalize_target(&search.endpoint)
                 .map_err(|_| invalid_config("Web search endpoint is invalid"))?;
-            if !origins.contains(&target.origin) {
+            if !self.open && !origins.contains(&target.origin) {
                 return Err(invalid_config(
                     "Web search endpoint origin must be explicitly allowed",
                 ));
@@ -233,6 +239,7 @@ impl WebRuntime {
         }
         let policy = crate::network::BrokerPolicy {
             allowed_origins: settings.allowed_origins.clone(),
+            public_web: settings.open,
             localhost_development_origin: settings.localhost_development_origin.clone(),
             ..Default::default()
         };
