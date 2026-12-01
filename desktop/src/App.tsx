@@ -15,6 +15,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  ChevronsDownUp,
   Flag,
   Folder,
   GitBranch,
@@ -180,6 +181,8 @@ export function App() {
   const permissionMode = useAppStore((s) => s.permissionMode);
   const messages = useAppStore((s) => s.messages);
   const thinkingEntries = useAppStore((s) => s.thinkingEntries);
+  const activityCollapsed = useAppStore((s) => s.activityCollapsed);
+  const toggleActivityCollapsed = useAppStore((s) => s.toggleActivityCollapsed);
   // Thinking cards are anchored to the message that existed when their
   // request first appeared, so reasoning that produced a tool call renders
   // above that call and reasoning that produced text renders above the
@@ -198,6 +201,34 @@ export function App() {
     }
     return byPosition;
   }, [messages, thinkingEntries]);
+  // One-click collapse: hide thinking cards and tool calls behind a single
+  // summary row per user turn.
+  const collapsedSegments = useMemo(() => {
+    const byUser = new Map<number, { thoughts: number; tools: number }>();
+    if (!activityCollapsed) return byUser;
+    const userIndexes: number[] = [];
+    messages.forEach((message, index) => {
+      if (message.role === "user") userIndexes.push(index);
+    });
+    for (let k = 0; k < userIndexes.length; k += 1) {
+      const start = userIndexes[k];
+      const end = k + 1 < userIndexes.length ? userIndexes[k + 1] : messages.length;
+      let thoughts = 0;
+      let tools = 0;
+      for (let i = start + 1; i < end; i += 1) {
+        if (messages[i].role === "tool") tools += 1;
+        else if (messages[i].role === "thinking") thoughts += 1;
+        const cards = thinkingCards.get(i);
+        if (cards) thoughts += cards.length;
+      }
+      if (k + 1 === userIndexes.length) {
+        const tail = thinkingCards.get(messages.length);
+        if (tail) thoughts += tail.length;
+      }
+      byUser.set(start, { thoughts, tools });
+    }
+    return byUser;
+  }, [activityCollapsed, messages, thinkingCards]);
   const contextEntries = useAppStore((s) => s.contextEntries);
   const contextSkillsCount = useAppStore((s) => s.contextSkillsCount);
   const contextEstimated = useAppStore((s) => s.contextEstimated);
@@ -1001,6 +1032,20 @@ export function App() {
 
             <button
               type="button"
+              onClick={toggleActivityCollapsed}
+              aria-label={t.home.collapseActivity}
+              aria-pressed={activityCollapsed}
+              title={t.home.collapseActivity}
+              className={`flex h-[26px] w-[26px] items-center justify-center rounded-[var(--radius-sm)] transition-colors ${
+                activityCollapsed
+                  ? "bg-[var(--surface-raised)] text-[var(--accent-text)]"
+                  : "text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <ChevronsDownUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
               onClick={() => handleOpenSettings("general")}
               aria-label={t.settings.titleGeneral}
               title={t.settings.titleGeneral}
@@ -1610,7 +1655,15 @@ export function App() {
                     )}
 
                     {messages.flatMap((msg, index) => {
-                      const cards = thinkingCards.get(index);
+                      if (
+                        activityCollapsed &&
+                        (msg.role === "tool" || msg.role === "thinking")
+                      ) {
+                        return [];
+                      }
+                      const cards = activityCollapsed
+                        ? undefined
+                        : thinkingCards.get(index);
                       const element = (() => {
                       if (msg.role === "user") {
                         return (
@@ -1774,7 +1827,7 @@ export function App() {
                       );
                       return assistantReply;
                       })();
-                      return cards
+                      const nodes = cards
                         ? [
                             <ThinkingCardView
                               key={`thinking:${index}`}
@@ -1783,6 +1836,31 @@ export function App() {
                             element,
                           ]
                         : [element];
+                      const segment = activityCollapsed
+                        ? collapsedSegments.get(index)
+                        : undefined;
+                      if (segment && (segment.thoughts > 0 || segment.tools > 0)) {
+                        nodes.push(
+                          <button
+                            key={`collapsed:${index}`}
+                            type="button"
+                            onClick={toggleActivityCollapsed}
+                            className="flex items-center gap-2 px-1 py-0.5 text-left text-[12px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+                          >
+                            <ChevronsDownUp
+                              className="h-3 w-3 shrink-0"
+                              strokeWidth={1.75}
+                            />
+                            <span className="font-mono">
+                              {t.home.activityCollapsed(
+                                segment.thoughts,
+                                segment.tools
+                              )}
+                            </span>
+                          </button>
+                        );
+                      }
+                      return nodes;
                     })}
 
                     {[...thinkingCards.entries()]

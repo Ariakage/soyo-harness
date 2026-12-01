@@ -97,6 +97,8 @@ export interface AppState {
   summaryLine: string | null;
   markdownMode: MarkdownDisplayMode;
   locale: LocaleId;
+  /** Hide per-step thinking cards and tool cards behind one summary row. */
+  activityCollapsed: boolean;
   pendingApproval: ApprovalRequestDto_Deserialize | null;
   pendingInput: InputRequestDto | null;
   stagedAttachments: StagedAttachmentDto[];
@@ -172,6 +174,7 @@ export interface AppState {
   setMarkdownMode: (mode: MarkdownDisplayMode) => void;
   toggleMarkdownMode: () => void;
   setLocale: (locale: LocaleId) => void;
+  toggleActivityCollapsed: () => void;
   setNickname: (nickname: string | null) => Promise<boolean>;
   setAvatar: (sourcePath: string | null) => Promise<boolean>;
   switchWorkspace: (path: string) => Promise<boolean>;
@@ -663,6 +666,7 @@ export const useAppStore = create<AppState>((set, get) => {
     summaryLine: null,
     markdownMode: "render",
     locale: DEFAULT_LOCALE,
+    activityCollapsed: false,
     pendingApproval: null,
     pendingInput: null,
     stagedAttachments: [],
@@ -1414,6 +1418,9 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => ({
         markdownMode: state.markdownMode === "render" ? "source" : "render",
       })),
+
+    toggleActivityCollapsed: () =>
+      set((state) => ({ activityCollapsed: !state.activityCollapsed })),
 
     setLocale: (locale) => {
       if (typeof document !== "undefined") {

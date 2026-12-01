@@ -112,6 +112,8 @@ export interface UiMessages {
     copyMessage: string;
     exportShare: string;
     branchUnsupported: string;
+    collapseActivity: string;
+    activityCollapsed: (thoughts: number, tools: number) => string;
   };
   workspacePicker: {
     title: string;
@@ -918,6 +920,9 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       retryPrompt: "Retry prompt",
       editMessage: "Edit message — forks the conversation to just before it",
       copyMessage: "Copy message",
+      collapseActivity: "Collapse working activity",
+      activityCollapsed: (thoughts, tools) =>
+        `Working activity · ${thoughts} thoughts · ${tools} tool calls`,
       exportShare: "Export / share",
       branchUnsupported: "Branch session from this message (not yet supported by the runtime)",
     },
@@ -1767,6 +1772,9 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       retryPrompt: "重试提示词",
       editMessage: "编辑消息——对话将分叉回退到此消息之前",
       copyMessage: "复制消息",
+      collapseActivity: "一键收起思考与工具调用",
+      activityCollapsed: (thoughts, tools) =>
+        `工作过程已收起 · ${thoughts} 次思考 · ${tools} 次工具调用`,
       exportShare: "导出 / 分享",
       branchUnsupported: "从此消息创建会话分支（运行时暂不支持）",
     },
@@ -2601,6 +2609,9 @@ const MESSAGES: Record<LocaleId, UiMessages> = {
       retryPrompt: "重試提示詞",
       editMessage: "編輯訊息——對話將分叉回退至此訊息之前",
       copyMessage: "複製訊息",
+      collapseActivity: "一鍵收起思考與工具呼叫",
+      activityCollapsed: (thoughts, tools) =>
+        `工作過程已收起 · ${thoughts} 次思考 · ${tools} 次工具呼叫`,
       exportShare: "匯出 / 分享",
       branchUnsupported: "從此訊息建立分支（執行階段尚未支援）",
     },
