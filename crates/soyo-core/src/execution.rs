@@ -461,44 +461,94 @@ pub fn probe_host_environment(configured_backend: BackendKind) -> HostEnvironmen
 /// preference order: the `SOYO_RUNTIME_DIR` override (with the pre-rename
 /// `SAYA_RUNTIME_DIR` fallback), the platform temp directory, then `/var/tmp`.
 ///
-/// The override is created on demand and still has to pass
-/// [`select_runtime_base`]'s containment checks; a rejected override falls
-/// back silently instead of failing the run. Setting it to a path on a
-/// roomier volume keeps sandbox scratch off the system disk.
-fn runtime_base_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(root) = std::env::var_os("SOYO_RUNTIME_DIR")
-        .or_else(|| std::env::var_os("SAYA_RUNTIME_DIR"))
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        let _ = fs::create_dir_all(&root);
-        candidates.push(root);
-    }
-    candidates.push(std::env::temp_dir());
-    candidates.push(PathBuf::from("/var/tmp"));
-    candidates
+/// The override is materialized on demand only after it passes
+/// [`select_runtime_base`]'s containment checks; a rejected override (a
+/// relative path, or one inside the workspace, a writable root, or a
+/// protected path) falls back to the platform candidates with a diagnostic
+/// instead of failing the run, and never leaves a directory behind. Setting
+/// it to a path on a roomier volume keeps sandbox scratch off the system
+/// disk.
+struct RuntimeBaseCandidates {
+    /// The environment override and the variable it came from, kept so a
+    /// rejected override can be reported.
+    override_root: Option<(&'static str, PathBuf)>,
+    /// All candidate roots in preference order, override first.
+    roots: Vec<PathBuf>,
 }
 
-/// Pick the first candidate that canonicalizes and lies outside the workspace
-/// (for non-browser environments) and every writable root, so the private
-/// runtime directory can never shadow or leak into agent-writable paths.
+fn runtime_base_candidates() -> RuntimeBaseCandidates {
+    let override_root = ["SOYO_RUNTIME_DIR", "SAYA_RUNTIME_DIR"]
+        .into_iter()
+        .find_map(|name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| (name, path))
+        });
+    let mut roots = Vec::new();
+    if let Some((_, path)) = &override_root {
+        roots.push(path.clone());
+    }
+    roots.push(std::env::temp_dir());
+    roots.push(PathBuf::from("/var/tmp"));
+    RuntimeBaseCandidates {
+        override_root,
+        roots,
+    }
+}
+
+/// Resolve a candidate to its canonical form without creating anything: an
+/// existing candidate canonicalizes outright, a missing one is normalized
+/// against its deepest existing ancestor, and a relative candidate is
+/// rejected so it never resolves against the process working directory.
+fn normalized_runtime_candidate(path: &Path) -> Option<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(canonical) => Some(canonical),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => normalize_path(path).ok(),
+        Err(_) => None,
+    }
+}
+
+/// Pick the first candidate that lies outside the workspace (for non-browser
+/// environments), every writable root, and every protected path, so the
+/// private runtime directory can never shadow, leak into agent-writable
+/// paths, or land inside a path the sandbox must deny writes to.
 fn select_runtime_base(
     candidates: &[PathBuf],
     workspace: &Path,
     write_roots: &[PathBuf],
+    protected_paths: &[PathBuf],
     browser: bool,
 ) -> Option<PathBuf> {
+    qualifying_runtime_bases(candidates, workspace, write_roots, protected_paths, browser).next()
+}
+
+fn qualifying_runtime_bases<'a>(
+    candidates: &'a [PathBuf],
+    workspace: &'a Path,
+    write_roots: &'a [PathBuf],
+    protected_paths: &'a [PathBuf],
+    browser: bool,
+) -> impl Iterator<Item = PathBuf> + 'a {
     candidates
         .iter()
-        .filter_map(|path| fs::canonicalize(path).ok())
-        .find(|path| {
+        .filter(|path| path.is_absolute())
+        .filter_map(|path| normalized_runtime_candidate(path))
+        .filter(move |path| {
             (browser || !path.starts_with(workspace))
                 && !write_roots.iter().any(|root| path.starts_with(root))
+                && !protected_paths.iter().any(|root| path.starts_with(root))
         })
 }
 
 pub fn prepare(policy: &SandboxPolicy) -> Result<PreparedEnvironment, BoundaryError> {
+    prepare_with_runtime_candidates(policy, runtime_base_candidates())
+}
+
+fn prepare_with_runtime_candidates(
+    policy: &SandboxPolicy,
+    candidates: RuntimeBaseCandidates,
+) -> Result<PreparedEnvironment, BoundaryError> {
     let mut policy = policy.clone();
     policy.workspace = existing_directory(&policy.workspace)?;
     policy.read_roots = normalize_roots(&policy.read_roots)?;
@@ -667,16 +717,39 @@ pub fn prepare(policy: &SandboxPolicy) -> Result<PreparedEnvironment, BoundaryEr
     }
     policy.backend = backend;
     let browser = policy.browser.is_some();
-    let base = select_runtime_base(
-        &runtime_base_candidates(),
+    let mut base: Option<PathBuf> = None;
+    for candidate in qualifying_runtime_bases(
+        &candidates.roots,
         &policy.workspace,
         &policy.write_roots,
+        &policy.protected_paths,
         browser,
-    )
-    .ok_or_else(|| {
+    ) {
+        // Materialize only after the candidate passed every check, so a
+        // rejected override never leaves a directory behind; a candidate
+        // that cannot be created (for instance an unwritable mount) falls
+        // through to the next one like any other rejection.
+        if fs::create_dir_all(&candidate).is_ok() {
+            base = Some(candidate);
+            break;
+        }
+    }
+    if let Some((name, path)) = &candidates.override_root {
+        let override_normalized = normalized_runtime_candidate(path);
+        if base.as_deref() != override_normalized.as_deref() {
+            tracing::warn!(
+                target: "soyo::execution",
+                event = "execution.runtime_dir_override_rejected",
+                override_path = %path.display(),
+                fallback = ?base,
+                "ignoring the {name} runtime dir override: it is relative, unavailable, or inside the workspace, a writable root, or a protected path; the private runtime base falls back to another candidate"
+            );
+        }
+    }
+    let base = base.ok_or_else(|| {
         failure(
             "unsupported_fs_policy",
-            "no private runtime directory is available outside the workspace and writable roots",
+            "no private runtime directory is available outside the workspace, writable roots, and protected paths",
         )
     })?;
     let run_id = uuid::Uuid::now_v7();
@@ -1529,29 +1602,35 @@ mod tests {
         let workspace = tempfile::tempdir().expect("workspace");
         let override_root = tempfile::tempdir().expect("override root");
         let write_root = tempfile::tempdir().expect("write root");
+        let protected_root = tempfile::tempdir().expect("protected root");
         let override_canon = override_root.path().canonicalize().unwrap();
         let workspace_canon = workspace.path().canonicalize().unwrap();
         let write_canon = write_root.path().canonicalize().unwrap();
+        let protected_canon = protected_root.path().canonicalize().unwrap();
         let candidates = [
             override_root.path().to_path_buf(),
             workspace.path().to_path_buf(),
             std::env::temp_dir(),
         ];
-        // The override wins when it is outside the workspace and writable roots.
+        // The override wins when it is outside the workspace, writable
+        // roots, and protected paths.
         assert_eq!(
             select_runtime_base(
                 &candidates,
                 &workspace_canon,
                 std::slice::from_ref(&write_canon),
+                &[],
                 false
             ),
             Some(override_canon.clone())
         );
-        // A candidate inside the workspace or a writable root is skipped.
+        // A candidate inside the workspace, a writable root, or a protected
+        // path is skipped, including one that does not exist yet.
         assert_eq!(
             select_runtime_base(
                 &[workspace.path().to_path_buf()],
                 &workspace_canon,
+                &[],
                 &[],
                 false
             ),
@@ -1561,14 +1640,104 @@ mod tests {
             select_runtime_base(
                 &[
                     write_root.path().to_path_buf(),
+                    protected_root.path().join("runtime"),
                     override_root.path().to_path_buf()
                 ],
                 &workspace_canon,
                 &[write_canon],
+                std::slice::from_ref(&protected_canon),
                 false
             ),
             Some(override_canon)
         );
+        // Relative candidates are rejected outright instead of resolving
+        // against the process working directory.
+        assert_eq!(
+            select_runtime_base(
+                &[PathBuf::from("soyo-relative-runtime")],
+                &workspace_canon,
+                &[],
+                &[],
+                false
+            ),
+            None
+        );
+        assert!(!Path::new("soyo-relative-runtime").exists());
+    }
+
+    #[test]
+    fn relative_runtime_override_falls_back_without_touching_the_working_directory() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut policy = SandboxPolicy::workspace(workspace.path().into());
+        policy.backend = BackendKind::Host;
+        let candidates = RuntimeBaseCandidates {
+            override_root: Some(("SOYO_RUNTIME_DIR", PathBuf::from("soyo-relative-runtime"))),
+            roots: vec![PathBuf::from("soyo-relative-runtime"), std::env::temp_dir()],
+        };
+        let environment =
+            prepare_with_runtime_candidates(&policy, candidates).expect("host environment");
+        assert!(
+            !Path::new("soyo-relative-runtime").exists(),
+            "a rejected relative override leaves no directory behind"
+        );
+        assert!(environment.runtime_directory().is_absolute());
+        environment.cleanup().expect("cleanup");
+    }
+
+    #[test]
+    fn missing_override_root_is_created_only_after_passing_the_checks() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let holder = tempfile::tempdir().expect("override holder");
+        let override_root = holder.path().join("runtime");
+        let mut policy = SandboxPolicy::workspace(workspace.path().into());
+        policy.backend = BackendKind::Host;
+        let candidates = RuntimeBaseCandidates {
+            override_root: Some(("SOYO_RUNTIME_DIR", override_root.clone())),
+            roots: vec![override_root.clone()],
+        };
+        let environment =
+            prepare_with_runtime_candidates(&policy, candidates).expect("host environment");
+        assert!(
+            environment
+                .runtime_directory()
+                .starts_with(fs::canonicalize(&override_root).unwrap()),
+            "the qualifying missing override is created on demand"
+        );
+        environment.cleanup().expect("cleanup");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn runtime_override_inside_a_protected_path_falls_back_instead_of_failing_prepare() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let data_dir = tempfile::tempdir().expect("protected data dir");
+        let override_root = data_dir.path().join("runtime");
+        let mut policy = SandboxPolicy::workspace(workspace.path().into());
+        policy.protected_paths.push(data_dir.path().to_path_buf());
+        let candidates = RuntimeBaseCandidates {
+            override_root: Some(("SOYO_RUNTIME_DIR", override_root.clone())),
+            roots: vec![
+                override_root.clone(),
+                std::env::temp_dir(),
+                PathBuf::from("/var/tmp"),
+            ],
+        };
+        // A native backend is required because host policies reject
+        // protected paths outright.
+        let environment = prepare_with_runtime_candidates(&policy, candidates)
+            .expect("protected override falls back to the platform temp dir");
+        assert_eq!(environment.identity().backend, BackendKind::Seatbelt);
+        assert!(
+            !environment
+                .runtime_directory()
+                .starts_with(data_dir.path().canonicalize().unwrap()),
+            "the private runtime must not sit inside a protected path"
+        );
+        assert!(
+            !override_root.exists(),
+            "a rejected override leaves no directory behind"
+        );
+        environment.cleanup().expect("cleanup");
     }
 
     #[test]
