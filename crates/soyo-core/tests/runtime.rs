@@ -594,9 +594,12 @@ async fn server_tools_are_allowed_only_outside_manual_approval()
     )?;
     let result = manual_runtime.run(&mut session).await?;
     assert_eq!(result.status, RunStatus::Completed);
-    let seen = model.seen.lock().map_err(|_| "lock")?;
-    assert_eq!(seen.len(), 1);
-    assert!(!seen[0].allow_server_tools);
+    {
+        // Scoped so the guard is released before the second run awaits.
+        let seen = model.seen.lock().map_err(|_| "lock")?;
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].allow_server_tools);
+    }
 
     let (mut session, run) = fixture(temp.path(), PermissionMode::Auto);
     let model = Arc::new(FakeModel::new(vec![vec![HistoryItem::AssistantText(
