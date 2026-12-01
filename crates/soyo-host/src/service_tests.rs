@@ -1535,6 +1535,238 @@ scopes = ["docs:read"]
         assert_ne!(status, "cancelled");
     }
 
+    /// Review A-01: an approval raised AFTER the owner disconnected must be
+    /// parked on the detached control, not under the dead conn_id — a new
+    /// connection that adopts the session via `resume_session_for` then owns
+    /// the run and can answer it. The pending approval is also replayed on
+    /// the adopting bootstrap.
+    #[tokio::test]
+    async fn approval_after_disconnect_is_answerable_by_adopting_client() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "manual");
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
+            Arc::new(QueueModel::new(vec![
+                vec![ModelUpdate::Finished {
+                    items: vec![HistoryItem::ToolCall(ToolCall {
+                        call_id: "call_todo".into(),
+                        name: "todo_write".into(),
+                        arguments:
+                            r#"{"todos":[{"id":"1","content":"Check","status":"completed"}]}"#
+                                .into(),
+                    })],
+                    usage: None,
+                }],
+                vec![
+                    ModelUpdate::TextDelta("Done".into()),
+                    ModelUpdate::Finished {
+                        items: vec![HistoryItem::AssistantText("Done".into())],
+                        usage: None,
+                    },
+                ],
+            ]))
+        }));
+
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let submit = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "approval then disconnect".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+        let run_id = submit.run_id.clone();
+
+        // Disconnect the owner BEFORE the run raises any approval: the run
+        // keeps executing and parks the eventual approval on the detached
+        // control, with no live connection it could be answered from.
+        state.on_client_disconnected(1).await;
+
+        // Drain the orphan stream until the run parks an approval. The
+        // detached control owns the pending entry, ownerless.
+        let parked = loop {
+            match rx1.recv().await.unwrap() {
+                DesktopStreamEnvelope::ApprovalNeeded(req) => break req,
+                DesktopStreamEnvelope::RunCompleted { status, error, .. } => {
+                    panic!("unexpected early completion {status}: {error:?}");
+                }
+                _ => {}
+            }
+        };
+
+        // A different connection cannot answer without first adopting.
+        let err = state
+            .reply_approval_for(2, &parked.approval_id, &parked.call_id, true)
+            .unwrap_err();
+        assert_eq!(err.code, "unauthorized_client");
+
+        // A new connection adopts the session: resume must succeed (the run
+        // is detached, not owned by another live client), and the bootstrap
+        // replays the pending approval so the adopter can answer it.
+        let adopt = state
+            .resume_session_for(
+                2,
+                &ResumeSessionDto {
+                    session_id: s1.id.clone(),
+                    accept_config_change: false,
+                    cwd_explicit: false,
+                    profile_explicit: false,
+                    mode_override: None,
+                    migrate_history: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(adopt.bootstrap.run_active);
+        assert_eq!(adopt.bootstrap.active_run_id.as_deref(), Some(run_id.as_str()));
+        let replayed = adopt
+            .bootstrap
+            .pending_approval
+            .expect("bootstrap replays the parked approval for the adopter");
+        assert_eq!(replayed.approval_id, parked.approval_id);
+        assert_eq!(replayed.call_id, parked.call_id);
+
+        // The adopting connection now owns the run and can answer.
+        state
+            .reply_approval_for(2, &parked.approval_id, &parked.call_id, true)
+            .unwrap();
+        let status = wait_completed(&mut rx1).await;
+        assert_eq!(status, "completed");
+
+        // The next bootstrap shows no active run and no pending approval.
+        let final_boot = state.get_bootstrap_state_for(2, Some(&s1.id)).await;
+        assert!(!final_boot.run_active);
+        assert!(final_boot.pending_approval.is_none());
+    }
+
+    /// Review A-01: a run-active session that was detached by a disconnect
+    /// must be adoptable (not rejected with `run_active`), and the adopter
+    /// must be able to stop it via the Stop path (explicit run_id cancel).
+    #[tokio::test]
+    async fn run_active_session_is_adoptable_after_disconnect() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "auto");
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(move || {
+            Arc::new(GateModel {
+                entered: entered_tx.clone(),
+            })
+        }));
+
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let submit = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "long run".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+        let run_id = submit.run_id.clone();
+        // The run is genuinely mid-flight.
+        let _release = entered_rx.recv().await.unwrap();
+
+        // Owner drops mid-run: the run is detached, still executing.
+        state.on_client_disconnected(1).await;
+
+        // Before the fix, `resume_session_for` rejected with `run_active`.
+        // After: a new connection adopts the detached session.
+        let adopt = state
+            .resume_session_for(
+                2,
+                &ResumeSessionDto {
+                    session_id: s1.id.clone(),
+                    accept_config_change: false,
+                    cwd_explicit: false,
+                    profile_explicit: false,
+                    mode_override: None,
+                    migrate_history: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(adopt.bootstrap.run_active);
+        assert_eq!(adopt.bootstrap.active_run_id.as_deref(), Some(run_id.as_str()));
+
+        // The adopting connection stops the run by run_id (the desktop Stop
+        // path now sends this). An unrelated third connection still cannot
+        // cancel it: the run is owned again.
+        assert!(!state.cancel_run_for(3, Some(&run_id)));
+        assert!(state.cancel_run_for(2, Some(&run_id)));
+        let status = wait_completed(&mut rx1).await;
+        assert_ne!(status, "completed", "run was cancelled, not completed");
+        assert_eq!(status, "cancelled");
+    }
+
+    /// Review A-01/A-13: while a run is detached, an explicit run_id cancel
+    /// from ANY connection works (the escape hatch). Once adopted, only the
+    /// new owner may cancel.
+    #[tokio::test]
+    async fn detached_run_explicit_cancel_is_connection_agnostic() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        let cfg = test_config_with_workspace(&home, &workspace, "auto");
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(move || {
+            Arc::new(GateModel {
+                entered: entered_tx.clone(),
+            })
+        }));
+
+        let s1 = state.new_session_for(1, None, None).await.unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let submit = state
+            .submit_prompt_for(
+                ClientOwner {
+                    conn_id: 1,
+                    request_id: 11,
+                },
+                SubmitPromptParams {
+                    prompt: "orphan".into(),
+                    session_id: Some(s1.id.clone()),
+                    ..SubmitPromptParams::default()
+                },
+                StreamSink::Mpsc(tx1),
+            )
+            .await
+            .unwrap();
+        let run_id = submit.run_id.clone();
+        let _release = entered_rx.recv().await.unwrap();
+
+        // While still owned by conn 1, no other connection may cancel by id.
+        assert!(!state.cancel_run_for(2, Some(&run_id)));
+        // Owner still can.
+        // (Don't actually cancel yet — let the disconnect detach it first.)
+
+        state.on_client_disconnected(1).await;
+
+        // Detached: any connection may cancel by run_id (D-107 escape hatch).
+        assert!(state.cancel_run_for(2, Some(&run_id)));
+        let status = wait_completed(&mut rx1).await;
+        assert_eq!(status, "cancelled");
+    }
+
     #[tokio::test]
     async fn usage_stats_buckets_runs_by_utc_offset_minutes() {
         let root = tempfile::tempdir().unwrap();
