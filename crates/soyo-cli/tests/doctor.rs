@@ -193,6 +193,63 @@ fn doctor_fails_on_permissive_or_symlinked_private_credentials_dir() {
 }
 
 #[test]
+fn doctor_warns_when_runtime_dir_override_is_relative_or_inside_protected_dirs() {
+    let sb = DoctorSandbox::new("");
+
+    // A relative override is rejected at runtime; warn without failing.
+    let relative = sb
+        .command(true)
+        .args(["--output", "json", "doctor"])
+        .env("SOYO_RUNTIME_DIR", "relative-runtime")
+        .output()
+        .unwrap();
+    assert!(relative.status.success());
+    let parsed: Value = serde_json::from_slice(&relative.stdout).unwrap();
+    assert_eq!(find_check(&parsed, "runtime_dir")["status"], "warn");
+
+    let strict = sb
+        .command(true)
+        .args(["--output", "json", "doctor", "--strict"])
+        .env("SOYO_RUNTIME_DIR", "relative-runtime")
+        .output()
+        .unwrap();
+    assert_eq!(strict.status.code(), Some(1));
+
+    // An override under the resolved data dir is rejected at runtime and
+    // sandbox scratch silently falls back; the doctor explains why.
+    let protected = sb
+        .command(true)
+        .args(["--output", "json", "doctor"])
+        .env("SOYO_RUNTIME_DIR", sb.home.path().join("data/soyo/runtime"))
+        .output()
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&protected.stdout).unwrap();
+    assert_eq!(find_check(&parsed, "runtime_dir")["status"], "warn");
+    assert!(
+        find_check(&parsed, "runtime_dir")["summary"]
+            .as_str()
+            .unwrap()
+            .contains("protected")
+    );
+
+    // A clean absolute override outside the protected trees passes strict.
+    let holder = TempDir::new().unwrap();
+    let clean = sb
+        .command(true)
+        .args(["--output", "json", "doctor", "--strict"])
+        .env("SOYO_RUNTIME_DIR", holder.path().join("runtime"))
+        .output()
+        .unwrap();
+    assert!(
+        clean.status.success(),
+        "stdout={}",
+        String::from_utf8_lossy(&clean.stdout)
+    );
+    let parsed: Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(find_check(&parsed, "runtime_dir")["status"], "ok");
+}
+
+#[test]
 fn doctor_warns_when_enabled_lsp_binary_is_missing_and_fails_only_under_strict() {
     let sb = DoctorSandbox::new(
         r#"[code_intel]

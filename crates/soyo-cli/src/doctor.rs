@@ -170,6 +170,9 @@ fn build_report(
 
     if let Ok(cfg) = config_result {
         checks.push(profiles_check(cfg));
+        if let Some(check) = runtime_dir_check(cfg) {
+            checks.push(check);
+        }
     }
 
     append_directory_checks(&mut checks, config_result.ok(), runtime_dirs, &env_pairs);
@@ -304,6 +307,72 @@ fn profiles_check(config: &Config) -> DoctorCheck {
             "no model profiles configured; model execution will require at least one profile"
                 .into(),
         ),
+    }
+}
+
+/// Surface a `SOYO_RUNTIME_DIR`/`SAYA_RUNTIME_DIR` override that the runtime
+/// would reject, so the otherwise-quiet fallback to the platform temp
+/// directory stays diagnosable. Returns `None` when no override is set, so
+/// default reports are unchanged.
+fn runtime_dir_check(config: &Config) -> Option<DoctorCheck> {
+    let (name, path) = ["SOYO_RUNTIME_DIR", "SAYA_RUNTIME_DIR"]
+        .into_iter()
+        .find_map(|name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| (name, path))
+        })?;
+    if !path.is_absolute() {
+        return Some(DoctorCheck {
+            id: "runtime_dir".into(),
+            category: "sandbox".into(),
+            status: CheckStatus::Warn,
+            summary: format!(
+                "{name} is relative and is rejected at runtime; sandbox scratch \
+                 falls back to the platform temp directory"
+            ),
+            detail: Some(format!(
+                "set {name} to an absolute path outside the workspace and the \
+                 host-protected data, state, and cache directories"
+            )),
+        });
+    }
+    let normalized = config::canonicalize_deepest(&path);
+    let hit = [
+        config.data_dir.clone(),
+        config.state_dir.clone(),
+        config.cache_dir.clone(),
+    ]
+    .into_iter()
+    .find(|root| normalized.starts_with(&config::canonicalize_deepest(root)));
+    match hit {
+        Some(protected) => Some(DoctorCheck {
+            id: "runtime_dir".into(),
+            category: "sandbox".into(),
+            status: CheckStatus::Warn,
+            summary: format!(
+                "{name} at {} lies inside the protected {} and is rejected at \
+                 runtime; sandbox scratch falls back to the platform temp directory",
+                path.display(),
+                protected.display()
+            ),
+            detail: Some(format!(
+                "move {name} outside the workspace and the host-protected data, \
+                 state, and cache directories"
+            )),
+        }),
+        None => Some(DoctorCheck {
+            id: "runtime_dir".into(),
+            category: "sandbox".into(),
+            status: CheckStatus::Ok,
+            summary: format!(
+                "{name} at {} is absolute and outside the host-protected \
+                 directories; per-run workspace containment is enforced at prepare time",
+                path.display()
+            ),
+            detail: None,
+        }),
     }
 }
 
