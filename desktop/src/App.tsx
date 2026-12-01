@@ -1216,7 +1216,15 @@ export function App() {
                             disabled={runActive}
                             onClick={() => {
                               setForceHome(false);
-                              void resumeSession(item.id, false);
+                              void resumeSession(item.id, false).then((result) => {
+                                // The accept-config-change prompt lives in the
+                                // sessions dialog; surface it when resume
+                                // requires confirmation instead of failing
+                                // silently from the sidebar.
+                                if (result === "needs_confirm") {
+                                  setSessionsOpen(true);
+                                }
+                              });
                             }}
                             onContextMenu={(event) => {
                               event.preventDefault();
@@ -2108,7 +2116,11 @@ export function App() {
                     onClick={() => {
                       setSearchOverlayOpen(false);
                       setForceHome(false);
-                      void resumeSession(item.id, false);
+                      void resumeSession(item.id, false).then((result) => {
+                        if (result === "needs_confirm") {
+                          setSessionsOpen(true);
+                        }
+                      });
                     }}
                     className={`flex w-full items-center justify-between gap-3 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50 ${
                       item.id === sessionId
