@@ -2370,4 +2370,118 @@ describe("App Stage 3 runtime integration", () => {
       expect(useAppStore.getState().workMode).toBe("work");
     });
   });
+
+  it("rewinds by forking at the edited user message and seeds the composer", async () => {
+    const boot = sampleBootstrap();
+    const source = boot.session!;
+    const sourceId = source.id;
+    source.title = "Two turns";
+    source.messages = [
+      {
+        id: "restored-1",
+        role: "user",
+        label: "You",
+        text: "First prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 0,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+      {
+        id: "restored-2",
+        role: "assistant",
+        label: "Assistant",
+        text: "First answer",
+        streaming: false,
+        truncated: false,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+      {
+        id: "restored-3",
+        role: "user",
+        label: "You",
+        text: "Second prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 2,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+      {
+        id: "restored-4",
+        role: "assistant",
+        label: "Assistant",
+        text: "Second answer",
+        streaming: false,
+        truncated: false,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+    ];
+    const forkedId = "01930000-0000-7000-8000-0000000000f1";
+    const forkCalls: Array<{ sessionId: string; ordinal: number }> = [];
+    invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "list_sessions") return samplePage();
+        if (cmd === "fork_session_at") {
+          forkCalls.push(args as { sessionId: string; ordinal: number });
+          return {
+            bootstrap: {
+              ...boot,
+              session: {
+                ...source,
+                id: forkedId,
+                title: "First prompt",
+                messages: source.messages.slice(0, 2),
+              },
+            },
+            recovered_runs: 0,
+            recovered_tools: 0,
+          };
+        }
+        return null;
+      }
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getAllByText("Second prompt").length).toBeGreaterThan(0);
+    });
+
+    const editButtons = screen.getAllByTitle(
+      "Edit message — forks the conversation to just before it"
+    );
+    fireEvent.click(editButtons[1]);
+
+    await waitFor(() => {
+      expect(forkCalls).toEqual([{ sessionId: sourceId, ordinal: 2 }]);
+    });
+    await waitFor(() => {
+      expect(useAppStore.getState().sessionId).toBe(forkedId);
+      // The user bubble for the edited turn is gone (the composer holds its
+      // text, so assert on the store rather than any rendered text node).
+      expect(
+        useAppStore.getState().messages.some((m) => m.text === "Second prompt")
+      ).toBe(false);
+    });
+    await waitFor(() => {
+      const input = screen.getByLabelText("Prompt input") as HTMLTextAreaElement;
+      expect(input.value).toBe("Second prompt");
+    });
+  });
 });

@@ -370,6 +370,18 @@ impl DesktopState {
         .await
     }
 
+    pub async fn fork_session_at(
+        &self,
+        session_id: &str,
+        ordinal: u32,
+    ) -> Result<ResumeSessionResultDto, DesktopError> {
+        self.call_rpc(
+            "fork_session_at",
+            &json!({ "session_id": session_id, "ordinal": ordinal }),
+        )
+        .await
+    }
+
     pub async fn set_workspace(&self, path: &str) -> Result<BootstrapStateDto, DesktopError> {
         self.call_rpc("set_workspace", &json!({ "path": path }))
             .await

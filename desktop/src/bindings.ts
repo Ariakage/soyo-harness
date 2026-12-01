@@ -19,6 +19,7 @@ export const commands = {
 	setWorkMode: (mode: WorkModeDto) => typedError<ModeStateDto_Serialize, DesktopError>(__TAURI_INVOKE("set_work_mode", { mode })),
 	setPermissionMode: (permissions: PermissionModeDto) => typedError<PermissionModeDto, DesktopError>(__TAURI_INVOKE("set_permission_mode", { permissions })),
 	resumeSession: (sessionId: string, acceptConfigChange: boolean) => typedError<ResumeSessionResultDto_Serialize, DesktopError>(__TAURI_INVOKE("resume_session", { sessionId, acceptConfigChange })),
+	forkSessionAt: (sessionId: string, ordinal: number) => typedError<ResumeSessionResultDto_Serialize, DesktopError>(__TAURI_INVOKE("fork_session_at", { sessionId, ordinal })),
 	releaseSession: (sessionId: string | null) => typedError<null, DesktopError>(__TAURI_INVOKE("release_session", { sessionId })),
 	archiveSession: (sessionId: string) => typedError<null, DesktopError>(__TAURI_INVOKE("archive_session", { sessionId })),
 	unarchiveSession: (sessionId: string) => typedError<null, DesktopError>(__TAURI_INVOKE("unarchive_session", { sessionId })),
@@ -842,6 +843,12 @@ export type RestoredMessageDto_Deserialize = {
 	text: string,
 	streaming: boolean,
 	truncated: boolean,
+	/**
+	 *  Durable history ordinal of this item. Present for restored user
+	 *  messages only: clients rewind/refork at exactly these turn
+	 *  boundaries, so other roles stay `None`.
+	 */
+	ordinal?: number | null,
 	tool_call_id?: string | null,
 	tool_name?: string | null,
 	tool_summary?: string | null,
@@ -856,6 +863,12 @@ export type RestoredMessageDto_Serialize = {
 	text: string,
 	streaming: boolean,
 	truncated: boolean,
+	/**
+	 *  Durable history ordinal of this item. Present for restored user
+	 *  messages only: clients rewind/refork at exactly these turn
+	 *  boundaries, so other roles stay `None`.
+	 */
+	ordinal?: number,
 	tool_call_id: string | null,
 	tool_name: string | null,
 	tool_summary: string | null,

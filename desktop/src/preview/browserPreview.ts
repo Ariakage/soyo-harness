@@ -80,6 +80,7 @@ const CONVERSATION_SESSION: ActiveSessionDto_Serialize = {
       text: "Check the runtime boundary for soyo-desktop.",
       streaming: false,
       truncated: false,
+      ordinal: 0,
       tool_call_id: null,
       tool_name: null,
       tool_summary: null,
@@ -148,6 +149,20 @@ Type any prompt below to watch live **Channel** streaming and cancellation in yo
       tool_ok: true,
       media_refs: [],
     },
+    {
+      id: "m-user-2",
+      role: "user",
+      label: "You",
+      text: "Now verify the desktop build and summarize the result.",
+      streaming: false,
+      truncated: false,
+      ordinal: 6,
+      tool_call_id: null,
+      tool_name: null,
+      tool_summary: null,
+      tool_ok: null,
+      media_refs: [],
+    },
   ],
 };
 
@@ -164,6 +179,7 @@ const MARKDOWN_SHOWCASE_SESSION: ActiveSessionDto_Serialize = {
       text: "Render syntax highlighting, GFM tables, math, Mermaid diagrams, and fallback cards.",
       streaming: false,
       truncated: false,
+      ordinal: 0,
       tool_call_id: null,
       tool_name: null,
       tool_summary: null,
@@ -230,6 +246,7 @@ const SUBAGENT_SHOWCASE_SESSION: ActiveSessionDto_Serialize = {
       text: "Find where session restore is implemented, then wire preview mode.",
       streaming: false,
       truncated: false,
+      ordinal: 0,
       tool_call_id: null,
       tool_name: null,
       tool_summary: null,
@@ -1056,6 +1073,36 @@ export function installBrowserPreviewMock(): boolean {
             ),
             session: chosen,
           },
+          recovered_runs: 0,
+          recovered_tools: 0,
+        };
+      }
+      case "fork_session_at": {
+        const req = args as { sessionId: string; ordinal: number };
+        const source =
+          createdSessions.get(req.sessionId) ??
+          (req.sessionId === MARKDOWN_SHOWCASE_SESSION.id
+            ? MARKDOWN_SHOWCASE_SESSION
+            : CONVERSATION_SESSION);
+        // Mirror the helper: the fork keeps every message strictly before
+        // the clicked user turn (`ordinal` marks those turns in the fixture).
+        const cut = source.messages.findIndex(
+          (m) => m.role === "user" && m.ordinal === req.ordinal
+        );
+        const kept = cut >= 0 ? source.messages.slice(0, cut) : source.messages;
+        const forked: ActiveSessionDto_Serialize = {
+          ...source,
+          id: crypto.randomUUID(),
+          title:
+            kept.find((m) => m.role === "user")?.text.slice(0, 60) ??
+            "New session",
+          messages: kept,
+          todos: [],
+          last_usage: null,
+        };
+        createdSessions.set(forked.id, forked);
+        return {
+          bootstrap: { ...currentBootstrapState(), session: forked },
           recovered_runs: 0,
           recovered_tools: 0,
         };

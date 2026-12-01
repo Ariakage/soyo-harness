@@ -187,6 +187,16 @@ pub async fn resume_session(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn fork_session_at(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    ordinal: u32,
+) -> Result<ResumeSessionResultDto, DesktopError> {
+    state.fork_session_at(&session_id, ordinal).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn release_session(
     state: State<'_, DesktopState>,
     session_id: Option<String>,

@@ -233,6 +233,14 @@
 | 多轮对话 · 工具调用与思考按序归属（实机） | [thinking-attached-continued-dark.png](screenshots/desktop/thinking-attached-continued-dark.png) | — |
 | 会话重载后 · 历史 reasoning 以折叠卡片恢复（实机，`fcca185`） | [thinking-restored-dark.png](screenshots/desktop/thinking-restored-dark.png) | — |
 
+编辑即回退（2026-12-01 起，D-124）：用户消息悬停操作行的铅笔按钮不再只把文本复制回输入框，而是经内部 method `fork_session_at` 在该消息之前分叉出一个新会话（原会话完整保留、不截断），前端切换到分叉并以原文预填输入框，侧栏像新会话一样出现分叉条目；运行中的会话与尚未经 Bootstrap 复原 `ordinal` 的流式消息禁用该按钮。预览流程为 `?preview=1&scene=conversation&chrome=clean`，点击第二条用户消息的编辑按钮后再截图：
+
+| 场景与断点 | Soyo Dark | Soyo Light |
+| :--- | :--- | :--- |
+| 编辑第二条用户消息后 · 非破坏性分叉回退（`1280×840`） | [rewind-edit-fork-dark-1280x840.png](screenshots/desktop/rewind-edit-fork-dark-1280x840.png) | [rewind-edit-fork-light-1280x840.png](screenshots/desktop/rewind-edit-fork-light-1280x840.png) |
+
+> `.pen` 设计稿同步待补：本环境 pen.dev 不可用，`desktop-ui.pen` 尚未新增「Rewind edit」帧；恢复连接后需按上述状态补帧并保存。
+
 ---
 
 ## 8. D-075／D-076 设计基线（已实施）

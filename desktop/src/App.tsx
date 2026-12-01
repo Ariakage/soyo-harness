@@ -244,6 +244,8 @@ export function App() {
   const setPermissionMode = useAppStore((s) => s.setPermissionMode);
   const clearQueuedPrompt = useAppStore((s) => s.clearQueuedPrompt);
   const resumeSession = useAppStore((s) => s.resumeSession);
+  const forkSessionAt = useAppStore((s) => s.forkSessionAt);
+  const setRestoredDraft = useAppStore((s) => s.setRestoredDraft);
   const clearConfigChangePrompt = useAppStore((s) => s.clearConfigChangePrompt);
   const setMarkdownMode = useAppStore((s) => s.setMarkdownMode);
   const toggleMarkdownMode = useAppStore((s) => s.toggleMarkdownMode);
@@ -312,10 +314,6 @@ export function App() {
   >("new");
   const [browserRefreshTick, setBrowserRefreshTick] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{
-    text: string;
-    nonce: number;
-  } | null>(null);
   const [forceHome, setForceHome] = useState(false);
   const [topMenu, setTopMenu] = useState<"mode" | "perm" | "more" | null>(null);
   const [sessionQuery, setSessionQuery] = useState("");
@@ -1646,14 +1644,27 @@ export function App() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setEditDraft({
-                                    text: msg.text,
-                                    nonce: Date.now(),
-                                  })
-                                }
+                                onClick={() => {
+                                  if (sessionId === null || msg.ordinal == null) {
+                                    return;
+                                  }
+                                  const ordinal = msg.ordinal;
+                                  void forkSessionAt(sessionId, ordinal).then(
+                                    (forked) => {
+                                      if (forked) {
+                                        // Seed through the store: rewinding to
+                                        // the first turn leaves an empty
+                                        // conversation, where the home
+                                        // composer mounts and only the
+                                        // store-backed seed survives.
+                                        setRestoredDraft(msg.text);
+                                      }
+                                    }
+                                  );
+                                }}
+                                disabled={runActive || msg.ordinal == null}
                                 title={t.home.editMessage}
-                                className="hover:text-[var(--text-primary)]"
+                                className="hover:text-[var(--text-primary)] disabled:opacity-40"
                               >
                                 <Pencil className="h-3 w-3" strokeWidth={1.75} />
                               </button>
@@ -1873,7 +1884,7 @@ export function App() {
                   contextEstimated={composerContextEstimated}
                   stagedAttachments={stagedAttachments}
                   forcePopover={forceComposerPopover}
-                  draftSeed={restoredDraft ?? editDraft}
+                  draftSeed={restoredDraft}
                   onSubmit={(prompt) => submitPrompt(prompt)}
                   onCancel={cancelActiveRun}
                   onCompact={compactCurrentSession}

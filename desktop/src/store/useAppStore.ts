@@ -55,6 +55,10 @@ export interface DesktopMessage {
   text: string;
   streaming: boolean;
   truncated: boolean;
+  /** Durable history ordinal for restored user turns; the edit affordance
+   * rewinds by forking at exactly this boundary. Absent for streamed/local
+   * messages until the next bootstrap rehydrates them. */
+  ordinal?: number | null;
   toolCallId?: string | null;
   toolName?: string | null;
   toolSummary?: string | null;
@@ -161,6 +165,9 @@ export interface AppState {
     sessionId: string,
     acceptConfigChange?: boolean
   ) => Promise<"ok" | "needs_confirm" | "error">;
+  /** Fork the conversation at a restored user message and switch to the
+   * fork, keeping the original session untouched. */
+  forkSessionAt: (sessionId: string, ordinal: number) => Promise<boolean>;
   clearConfigChangePrompt: () => void;
   setMarkdownMode: (mode: MarkdownDisplayMode) => void;
   toggleMarkdownMode: () => void;
@@ -310,6 +317,7 @@ function fromRestoredMessage(msg: RestoredMessageDto_Serialize): DesktopMessage 
     text: sanitizeDisplayText(msg.text),
     streaming: msg.streaming,
     truncated: msg.truncated,
+    ordinal: msg.ordinal ?? null,
     toolCallId: msg.tool_call_id,
     toolName: msg.tool_name,
     toolSummary: msg.tool_summary ? sanitizeDisplayText(msg.tool_summary) : null,
@@ -1351,6 +1359,50 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch (err) {
         reportError(normalizeError(err)); set({ configChangeSessionId: null });
         return "error";
+      }
+    },
+
+    forkSessionAt: async (sessionId, ordinal) => {
+      try {
+        const res = await commands.forkSessionAt(sessionId, ordinal);
+        if (res.status !== "ok") {
+          set({ error: res.error });
+          return false;
+        }
+        // The helper already released the source and bound this connection to
+        // the fork; adopt the returned bootstrap exactly like a resume.
+        const boot = res.data.bootstrap;
+        set({
+          bootstrap: boot,
+          workMode: boot.work_mode,
+          pendingMode: boot.pending_mode,
+          permissionMode: boot.permission_mode,
+          runActive: boot.run_active,
+          activeRunId: boot.active_run_id,
+          ...applySessionDto(boot.session),
+          thinkingEntries: [],
+          contextEntries: [],
+          contextSkillsCount: null,
+          contextEstimated: false,
+          summaryLine: null,
+          pendingApproval: null,
+          pendingInput: null,
+          queuedPrompt: null,
+          streamOwned: false,
+          compactionPending: false,
+          configChangeSessionId: null,
+          recoveryBanner: null,
+          // Drop any older one-shot seed; the caller installs the edited
+          // message's text once the fork is open.
+          restoredDraft: null,
+          error: null,
+          runError: null,
+        });
+        await get().refreshSessions(1);
+        return true;
+      } catch (err) {
+        reportError(normalizeError(err));
+        return false;
       }
     },
 
