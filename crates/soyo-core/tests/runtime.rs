@@ -3040,3 +3040,104 @@ async fn parallel_read_batches_preserve_order_across_mutations_and_respect_manua
     assert_eq!(approvals.load(std::sync::atomic::Ordering::SeqCst), 2);
     Ok(())
 }
+
+struct PausedModel {
+    turns: Mutex<VecDeque<Vec<HistoryItem>>>,
+    seen: Mutex<Vec<ModelRequest>>,
+}
+impl Model for PausedModel {
+    fn start<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        _: &'a dyn Cancellation,
+    ) -> Operation<'a, Box<dyn ModelStream>> {
+        Box::pin(async move {
+            self.seen
+                .lock()
+                .map_err(|_| err("test"))?
+                .push(request.clone());
+            let items = self
+                .turns
+                .lock()
+                .map_err(|_| err("test"))?
+                .pop_front()
+                .ok_or_else(|| err("unexpected_request"))?;
+            Ok(Box::new(PausedStream(Some(items))) as Box<dyn ModelStream>)
+        })
+    }
+}
+struct PausedStream(Option<Vec<HistoryItem>>);
+impl ModelStream for PausedStream {
+    fn next<'a>(&'a mut self, _: &'a dyn Cancellation) -> Operation<'a, Option<ModelUpdate>> {
+        Box::pin(async move {
+            Ok(self
+                .0
+                .take()
+                .map(|items| ModelUpdate::ServerToolPaused { items, usage: None }))
+        })
+    }
+}
+
+#[tokio::test]
+async fn paused_server_tool_turn_continues_with_verbatim_prefix()
+-> Result<(), Box<dyn std::error::Error>> {
+    // `pause_turn` replays the received blocks as an assistant prefix on the
+    // next request within the same turn, without any user nudge.
+    let temp = support::temp_workspace()?;
+    let (mut session, run) = fixture(temp.path(), PermissionMode::Auto);
+    let pause_items = vec![
+        HistoryItem::ProviderItem {
+            protocol: ModelProtocol::AnthropicMessages,
+            value: serde_json::json!({
+                "type":"server_tool_use","id":"srvtoolu_1","name":"web_search",
+                "input":{"query":"rust"}
+            }),
+        },
+        HistoryItem::AssistantText("Searching.".into()),
+    ];
+    let model = Arc::new(PausedModel {
+        turns: Mutex::new(VecDeque::from(vec![pause_items])),
+        seen: Mutex::new(vec![]),
+    });
+    let store = Arc::new(MemoryStore::default());
+    let mut runtime = runtime(
+        temp.path(),
+        run,
+        model.clone(),
+        store.clone(),
+        Arc::new(NoCancel),
+    )?;
+    // The only scripted response pauses forever, so the continuation cap must
+    // fail the run with an explicit error instead of ending it as completed.
+    let result = runtime.run(&mut session).await?;
+    assert_eq!(result.status, RunStatus::Failed);
+    assert_eq!(
+        result.error.as_ref().map(|e| e.code.as_str()),
+        Some("invalid_model_response")
+    );
+    let seen = model.seen.lock().map_err(|_| "lock")?;
+    assert_eq!(seen.len(), 4, "initial request plus three continuations");
+    let continued = seen.last().ok_or("missing continuation request")?;
+    // The pause prefix is replayed verbatim, with no injected user message.
+    assert!(
+        continued.history.iter().any(|item| matches!(
+            item,
+            HistoryItem::ProviderItem { value, .. } if value["id"] == "srvtoolu_1"
+        )),
+        "server tool use block must be replayed on the continuation request"
+    );
+    assert!(
+        continued.history.iter().any(|item| matches!(
+            item,
+            HistoryItem::AssistantText(text) if text == "Searching."
+        )),
+        "assistant text prefix must be replayed on the continuation request"
+    );
+    let user_texts = continued
+        .history
+        .iter()
+        .filter(|item| matches!(item, HistoryItem::UserText(_)))
+        .count();
+    assert_eq!(user_texts, 1, "no continuation nudge is injected");
+    Ok(())
+}

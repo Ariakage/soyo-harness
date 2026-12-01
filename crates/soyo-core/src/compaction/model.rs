@@ -435,6 +435,14 @@ impl Runner<'_, '_> {
                             "Summary stream reached provider output limit",
                         ));
                     }
+                    Some(ModelUpdate::ServerToolPaused { .. }) => {
+                        // Compaction requests never declare server tools, so a
+                        // pause means the provider response is unusable.
+                        return Err(error(
+                            "compaction_invalid",
+                            "Summary stream paused on a server tool",
+                        ));
+                    }
                     None => {
                         return Err(error(
                             "compaction_invalid",

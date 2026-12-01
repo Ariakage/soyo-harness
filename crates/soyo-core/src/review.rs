@@ -790,7 +790,12 @@ async fn run_review_attempt(
                 }
                 return Ok(Some(text));
             }
-            Some(ModelUpdate::OutputLimitTruncated { .. }) | None => return Ok(None),
+            // Server tools are never declared for review requests, so a pause
+            // cannot occur; treat it as an unusable response if it does.
+            Some(
+                ModelUpdate::OutputLimitTruncated { .. } | ModelUpdate::ServerToolPaused { .. },
+            )
+            | None => return Ok(None),
         }
     }
 }

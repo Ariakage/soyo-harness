@@ -1829,3 +1829,125 @@ async fn streamed_native_web_search_blocks_and_citations_are_preserved()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pause_turn_after_an_open_server_tool_continues_the_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The provider paused its server-side tool loop right after the search
+    // call: the result block arrives on the continuation request. The adapter
+    // must accept the open pairing and surface a pause, not a completion.
+    let paused = json!({
+        "role":"assistant",
+        "stop_reason":"pause_turn",
+        "content":[
+            {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}}
+        ]
+    })
+    .to_string();
+    let finished = json!({
+        "role":"assistant",
+        "stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Rust is a language."}]
+    })
+    .to_string();
+    let (url, requests) = fixture::server(vec![
+        ("application/json", paused),
+        ("application/json", finished),
+    ])?;
+    let model = AnthropicModel::new(
+        transport(url)?,
+        settings(false),
+        AnthropicVersion::default(),
+    )
+    .with_official_provider(true)
+    .with_native_web_search(true);
+    let mut stream = model.start(&request(), &Never).await?;
+    let items = match stream.next(&Never).await? {
+        Some(ModelUpdate::ServerToolPaused { items, .. }) => items,
+        _ => return Err("pause_turn must surface as ServerToolPaused".into()),
+    };
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. } if value["type"] == "server_tool_use"
+    )));
+
+    // The next request replays the assistant prefix verbatim so the model
+    // continues the same turn.
+    let mut req = request();
+    req.history.extend(items);
+    let mut stream = model.start(&req, &Never).await?;
+    match stream.next(&Never).await? {
+        Some(ModelUpdate::Finished { items, .. }) => {
+            assert!(items.iter().any(|item| matches!(
+                item,
+                HistoryItem::AssistantText(text) if text == "Rust is a language."
+            )));
+        }
+        _ => return Err("continuation must complete the turn".into()),
+    }
+    requests.recv_timeout(Duration::from_secs(1))?;
+    let body = requests.recv_timeout(Duration::from_secs(1))?;
+    let assistant = body["messages"]
+        .as_array()
+        .ok_or("missing messages")?
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .ok_or("missing assistant prefix")?;
+    assert_eq!(
+        assistant["content"][0]["type"], "server_tool_use",
+        "the paused response is replayed as an assistant prefix"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pause_turn_streaming_after_an_open_server_tool_continues_the_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut paused_events = vec![
+        start(),
+        block_start(
+            0,
+            json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}}),
+        ),
+        block_stop(0),
+        block_start(1, json!({"type":"text","text":""})),
+        delta(1, json!({"type":"text_delta","text":"Searching."})),
+        block_stop(1),
+    ];
+    paused_events.extend(stop("pause_turn"));
+    let finished = json!({
+        "role":"assistant",
+        "stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Rust is a language."}]
+    })
+    .to_string();
+    let (url, _) = fixture::server(vec![
+        ("text/event-stream", sse(&paused_events)),
+        ("application/json", finished),
+    ])?;
+    let model = AnthropicModel::new(transport(url)?, settings(true), AnthropicVersion::default())
+        .with_official_provider(true)
+        .with_native_web_search(true);
+    let mut stream = model.start(&request(), &Never).await?;
+    let items = loop {
+        match stream.next(&Never).await? {
+            Some(ModelUpdate::ServerToolPaused { items, .. }) => break items,
+            Some(_) => {}
+            None => return Err("missing paused update".into()),
+        }
+    };
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::ProviderItem { value, .. } if value["type"] == "server_tool_use"
+    )));
+    assert!(items.iter().any(|item| matches!(
+        item,
+        HistoryItem::AssistantText(text) if text == "Searching."
+    )));
+
+    let mut req = request();
+    req.history.extend(items);
+    let (_, _, text) = collect(&model, &req).await?;
+    assert_eq!(text, "Rust is a language.");
+    Ok(())
+}

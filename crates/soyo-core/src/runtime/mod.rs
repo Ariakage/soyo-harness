@@ -60,6 +60,9 @@ const OUTPUT_CONTINUATION_PROMPT: &str = concat!(
 enum AttemptResponse {
     Complete(Vec<HistoryItem>),
     Truncated(Vec<HistoryItem>),
+    /// `pause_turn`: the provider paused its server-side tool loop. Continue
+    /// the same model turn with the received blocks as an assistant prefix.
+    Paused(Vec<HistoryItem>),
 }
 
 fn collect_assistant_text(items: &[HistoryItem]) -> String {
@@ -1675,6 +1678,9 @@ impl AgentRuntime {
                 Some(ModelUpdate::OutputLimitTruncated { items, .. }) => {
                     return Ok(AttemptResponse::Truncated(items));
                 }
+                Some(ModelUpdate::ServerToolPaused { items, .. }) => {
+                    return Ok(AttemptResponse::Paused(items));
+                }
                 None => {
                     return Err(BoundaryError::new(
                         error_codes::INCOMPLETE_MODEL_RESPONSE,
@@ -1967,6 +1973,35 @@ impl AgentRuntime {
                     continuation_tail.extend(redacted);
                     continuation_tail
                         .push(HistoryItem::UserText(OUTPUT_CONTINUATION_PROMPT.into()));
+                }
+                Ok(AttemptResponse::Paused(items)) => {
+                    if let Some(coord) = self.effective_routing().filter(|r| r.is_enabled()) {
+                        coord.health().record_success(&request.profile);
+                    }
+                    // The server-side tool loop paused: replay the received
+                    // blocks verbatim as an assistant prefix and issue the
+                    // next request immediately. No user nudge is added — the
+                    // pending `server_tool_use` is the continuation signal.
+                    // Each continuation consumes the shared model-request
+                    // budget via `stream_model_attempt`; a separate cap keeps
+                    // the same turn from looping on a stuck provider.
+                    let redacted = secrets::model_response(items, &self.secret_source)?;
+                    if continuation_count >= MAX_ANTHROPIC_OUTPUT_CONTINUATIONS {
+                        let partial_text = collect_assistant_text(&redacted);
+                        accumulated_text.push_str(&partial_text);
+                        if !accumulated_text.is_empty() {
+                            self.commit_partial_history(session, accumulated_text)
+                                .await?;
+                        }
+                        return Err(BoundaryError::new(
+                            error_codes::INVALID_MODEL_RESPONSE,
+                            "server tool turn paused after maximum continuations",
+                        ));
+                    }
+                    continuation_count += 1;
+                    attempt = 0;
+                    same_profile_retries = 0;
+                    continuation_tail.extend(redacted);
                 }
                 Err(err) => {
                     if let Some(coord) = self.effective_routing().filter(|r| r.is_enabled()) {

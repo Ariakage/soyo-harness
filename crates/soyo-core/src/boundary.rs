@@ -88,6 +88,14 @@ pub enum ModelUpdate {
         items: Vec<HistoryItem>,
         usage: Option<Usage>,
     },
+    /// Anthropic paused the server-side tool loop (`stop_reason: "pause_turn"`
+    /// at the provider's iteration limit). The received blocks form an
+    /// assistant prefix; the runtime replays them verbatim and immediately
+    /// issues the next request within the model-request budget.
+    ServerToolPaused {
+        items: Vec<HistoryItem>,
+        usage: Option<Usage>,
+    },
 }
 
 /// An in-flight model response; adapters report incomplete streams as errors.

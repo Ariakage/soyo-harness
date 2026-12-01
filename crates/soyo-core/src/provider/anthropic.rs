@@ -321,6 +321,7 @@ impl Model for AnthropicModel {
                     ParsedBlocks::Truncated(items) => {
                         ModelUpdate::OutputLimitTruncated { items, usage }
                     }
+                    ParsedBlocks::Paused(items) => ModelUpdate::ServerToolPaused { items, usage },
                 };
                 Ok(Box::new(Ready(Some(update))) as Box<dyn ModelStream>)
             }
@@ -553,8 +554,14 @@ fn semantic(block: &Value) -> Result<Option<HistoryItem>, BoundaryError> {
 enum ParsedBlocks {
     Complete(Vec<HistoryItem>),
     Truncated(Vec<HistoryItem>),
+    /// `pause_turn`: the server-side tool loop paused; the blocks replay as an
+    /// assistant prefix on the next request within the same model turn.
+    Paused(Vec<HistoryItem>),
 }
-fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
+fn collect_blocks(
+    blocks: &[Value],
+    allow_open_server_tool: bool,
+) -> Result<Vec<HistoryItem>, BoundaryError> {
     if blocks.len() > MAX_BLOCKS {
         return Err(failure(
             "invalid_model_response",
@@ -618,7 +625,9 @@ fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
             items.push(item);
         }
     }
-    if server_calls.len() != server_results.len() {
+    if server_calls.len() != server_results.len()
+        && !(allow_open_server_tool && server_calls.len() == server_results.len() + 1)
+    {
         return Err(failure(
             "invalid_model_response",
             "server tool use has no matching web search result",
@@ -627,7 +636,7 @@ fn collect_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
     Ok(items)
 }
 fn parse_truncated_blocks(blocks: &[Value]) -> Result<Vec<HistoryItem>, BoundaryError> {
-    let items = collect_blocks(blocks)
+    let items = collect_blocks(blocks, false)
         .map_err(|_| failure("output_limit", "provider output limit reached"))?;
     let has_tools = items
         .iter()
@@ -659,9 +668,9 @@ fn parse_blocks(
     invalid_input: bool,
 ) -> Result<ParsedBlocks, BoundaryError> {
     match stop {
-        // `pause_turn` is returned when a server tool run reaches its
-        // server-side iteration limit; the turn is complete from the host's
-        // point of view because no client tool call is pending.
+        // `pause_turn` means the provider paused its own server-side tool loop
+        // at its iteration limit. The client continues the turn by replaying
+        // the response as an assistant prefix; it is NOT a normal end.
         "end_turn" | "tool_use" | "pause_turn" => {}
         "max_tokens" => {
             if !allow_truncated || invalid_input {
@@ -680,7 +689,9 @@ fn parse_blocks(
             ));
         }
     }
-    let items = collect_blocks(blocks)?;
+    // A pause may land after a `server_tool_use` whose result block arrives on
+    // the continuation request; relax the pairing check only in that case.
+    let items = collect_blocks(blocks, stop == "pause_turn")?;
     let tools = items
         .iter()
         .any(|item| matches!(item, HistoryItem::ToolCall(_)));
@@ -698,6 +709,9 @@ fn parse_blocks(
             "invalid_model_response",
             "tool input JSON is invalid or incomplete",
         ));
+    }
+    if stop == "pause_turn" {
+        return Ok(ParsedBlocks::Paused(items));
     }
     Ok(ParsedBlocks::Complete(items))
 }
@@ -1372,6 +1386,9 @@ impl ModelStream for AnthropicStream {
                         ParsedBlocks::Truncated(items) => {
                             ModelUpdate::OutputLimitTruncated { items, usage }
                         }
+                        ParsedBlocks::Paused(items) => {
+                            ModelUpdate::ServerToolPaused { items, usage }
+                        }
                     }))
                 }
                 Some(event) if event.data == "[DONE]" => {
@@ -1382,6 +1399,9 @@ impl ModelStream for AnthropicStream {
                         ParsedBlocks::Complete(items) => ModelUpdate::Finished { items, usage },
                         ParsedBlocks::Truncated(items) => {
                             ModelUpdate::OutputLimitTruncated { items, usage }
+                        }
+                        ParsedBlocks::Paused(items) => {
+                            ModelUpdate::ServerToolPaused { items, usage }
                         }
                     }))
                 }

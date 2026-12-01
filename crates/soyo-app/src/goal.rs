@@ -113,6 +113,14 @@ async fn complete_text(
                     "Goal model reached provider output limit",
                 ));
             }
+            Some(ModelUpdate::ServerToolPaused { .. }) => {
+                // Goal requests never declare server tools; a paused response
+                // is unusable rather than a completed answer.
+                return Err(failure(
+                    "goal_model_output",
+                    "Goal model paused on a server tool",
+                ));
+            }
             Some(
                 ModelUpdate::TextDelta(_)
                 | ModelUpdate::ThinkingDelta { .. }
