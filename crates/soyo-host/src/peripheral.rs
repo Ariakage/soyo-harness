@@ -947,7 +947,7 @@ impl HostService {
             .map(|controls| {
                 controls
                     .values()
-                    .filter(|c| c.owner_conn_id == conn_id)
+                    .filter(|c| c.owner_conn_id == Some(conn_id))
                     .filter_map(|c| c.handle.clone())
                     .collect()
             })
@@ -982,7 +982,7 @@ impl HostService {
             .map_err(|_| DesktopError::new("state_lock", "active control lock failed"))?;
         let owned: Vec<_> = controls
             .values()
-            .filter(|c| c.owner_conn_id == conn_id)
+            .filter(|c| c.owner_conn_id == Some(conn_id))
             .collect();
         if owned.is_empty() {
             return Err(DesktopError::new(

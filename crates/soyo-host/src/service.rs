@@ -19,12 +19,13 @@ use soyo_core::{
     },
     config::{self, Config, Environment, Output, Overrides},
     contract::{
-        BoundaryError, ErrorInfo, Event, EventPayload, HistoryItem, ModelPurpose, PermissionMode,
-        Persistence, RunId, RunResult, RunStatus, SCHEMA_VERSION, Session, SessionId, Usage,
-        WorkMode,
+        ApprovalRequest, BoundaryError, ErrorInfo, Event, EventPayload, HistoryItem,
+        ModelPurpose, PermissionMode, Persistence, RunId, RunResult, RunStatus, SCHEMA_VERSION,
+        Session, SessionId, Usage, WorkMode,
     },
     credentials::SecretRegistry,
     execution::BackendKind,
+    input::InputRequest,
     logging::{JsonLog, LogLevel, diagnostics::Diagnostics},
     media,
     runtime::{PersonalContext, RuntimeHandle},
@@ -153,7 +154,12 @@ pub struct ClientOwner {
 pub struct ActiveControl {
     pub run_id: RunId,
     pub session_id: SessionId,
-    pub owner_conn_id: u64,
+    /// Owning connection, or `None` while the run is **detached**: its owner
+    /// disconnected (D-107) and nobody has adopted it yet. A detached run
+    /// keeps executing; the next connection to `resume_session`/`attach` the
+    /// session adopts it and becomes the owner, which is the only way a
+    /// pending approval/input raised after the disconnect can be answered.
+    pub owner_conn_id: Option<u64>,
     pub owner_request_id: u64,
     pub kind: RunKind,
     pub cancel: Arc<RunCancellation>,
@@ -620,6 +626,10 @@ impl HostService {
         let active_run = slot.and_then(|s| s.active_run_id);
         let active_run_id = active_run.map(|id| id.0.to_string());
         let (current_mode, pending_mode) = self.active_mode_snapshot_for(active_run);
+        // Replay the interaction the active run is waiting on (D-107): a
+        // client that adopts a detached run answers from this field instead
+        // of the connection sink that went away with the old owner.
+        let (pending_approval, pending_input) = self.pending_interaction_dtos(active_run);
 
         let Some(cfg) = &guard.config else {
             return BootstrapStateDto {
@@ -649,6 +659,8 @@ impl HostService {
                 session: None,
                 run_active: active_run_id.is_some(),
                 active_run_id,
+                pending_approval,
+                pending_input,
             };
         };
 
@@ -710,6 +722,8 @@ impl HostService {
             session,
             run_active: active_run_id.is_some(),
             active_run_id,
+            pending_approval,
+            pending_input,
         }
     }
 
@@ -732,6 +746,39 @@ impl HostService {
         match handle.mode() {
             Ok(snapshot) => (Some(snapshot.current), snapshot.pending.map(Into::into)),
             Err(_) => (None, None),
+        }
+    }
+
+    /// Pending interactive request (approval or clarification) the given run
+    /// is currently waiting on, as redacted wire DTOs for the bootstrap
+    /// replay (D-107). `(None, None)` when the run is not waiting on
+    /// anything. Envelopes are built by the same function the driver uses
+    /// for live delivery, so the replay is byte-identical.
+    fn pending_interaction_dtos(
+        &self,
+        run_id: Option<RunId>,
+    ) -> (Option<ApprovalRequestDto>, Option<InputRequestDto>) {
+        let Some(run_id) = run_id else {
+            return (None, None);
+        };
+        let Ok(controls) = self.active_controls.lock() else {
+            return (None, None);
+        };
+        let Some(control) = controls.get(&run_id) else {
+            return (None, None);
+        };
+        let Some(pending) = control.pending.as_ref() else {
+            return (None, None);
+        };
+        let request = match pending {
+            PendingInteraction::Approval { request, .. } => request,
+            PendingInteraction::Input { request, .. } => request,
+        };
+        let secrets = self.current_secrets();
+        match interaction_envelope(request, control.run_id, &secrets) {
+            DesktopStreamEnvelope::ApprovalNeeded(dto) => (Some(dto), None),
+            DesktopStreamEnvelope::InputNeeded(dto) => (None, Some(dto)),
+            _ => (None, None),
         }
     }
 
@@ -1044,12 +1091,14 @@ impl HostService {
                         .active_controls
                         .lock()
                         .ok()
-                        .and_then(|c| c.get(&active_run).map(|a| a.owner_conn_id));
+                        .and_then(|c| c.get(&active_run).and_then(|a| a.owner_conn_id));
                     if control_owner != Some(owner.conn_id) {
-                        return Err(DesktopError::new(
-                            "session_changed",
-                            "Target session has an active run owned by another client",
-                        ));
+                        let message = if control_owner.is_none() {
+                            "Target session has an active run left by a disconnected client; resume the session to adopt it"
+                        } else {
+                            "Target session has an active run owned by another client"
+                        };
+                        return Err(DesktopError::new("session_changed", message));
                     }
                 }
 
@@ -1125,11 +1174,13 @@ impl HostService {
                     .lock()
                     .map_err(|_| DesktopError::new("state_lock", "active control lock failed"))?;
                 if let Some(control) = control_guard.get(&run_id) {
-                    if control.owner_conn_id != owner.conn_id {
-                        return Err(DesktopError::new(
-                            "session_changed",
-                            "Cannot steer a run owned by another client connection",
-                        ));
+                    if control.owner_conn_id != Some(owner.conn_id) {
+                        let message = if control.owner_conn_id.is_none() {
+                            "Run was left by a disconnected client; resume the session to adopt it before steering"
+                        } else {
+                            "Cannot steer a run owned by another client connection"
+                        };
+                        return Err(DesktopError::new("session_changed", message));
                     }
                     if control.kind == RunKind::Compaction {
                         return Err(DesktopError::new(
@@ -1429,7 +1480,7 @@ impl HostService {
                     .lock()
                     .map_err(|_| DesktopError::new("state_lock", "active control lock failed"))?;
                 if let Some(control) = control_guard.get(&active_run) {
-                    if control.owner_conn_id != owner.conn_id {
+                    if control.owner_conn_id != Some(owner.conn_id) {
                         return Err(DesktopError::new(
                             "run_active",
                             "Session run is owned by another client connection",
@@ -1629,7 +1680,7 @@ impl HostService {
                 ActiveControl {
                     run_id,
                     session_id,
-                    owner_conn_id: owner.conn_id,
+                    owner_conn_id: Some(owner.conn_id),
                     owner_request_id: owner.request_id,
                     kind,
                     cancel: cancel.clone(),
@@ -1941,12 +1992,20 @@ impl HostService {
             else {
                 return false;
             };
+            // Explicit run_id cancel requires ownership while the run has a
+            // live owner, matching the reply/steer isolation of D-073/D-077.
+            // A detached run (owner disconnected, no adoption yet) may be
+            // cancelled by run_id from any connection — that is the
+            // documented escape hatch for a run nobody can answer (D-107).
+            if control.owner_conn_id.is_some_and(|owner| owner != conn_id) {
+                return false;
+            }
             Self::close_pending_control(control);
             return true;
         }
         let mut matched = false;
         for control in controls.values_mut() {
-            if control.owner_conn_id == conn_id {
+            if control.owner_conn_id == Some(conn_id) {
                 Self::close_pending_control(control);
                 matched = true;
             }
@@ -1959,7 +2018,7 @@ impl HostService {
             return false;
         };
         let Some(control) = controls.values_mut().find(|control| {
-            control.owner_conn_id == conn_id && control.owner_request_id == request_id
+            control.owner_conn_id == Some(conn_id) && control.owner_request_id == request_id
         }) else {
             return false;
         };
@@ -1968,22 +2027,29 @@ impl HostService {
     }
 
     /// D-107: a dropped connection never cancels its runs — they belong to
-    /// their sessions and keep executing. Disconnect only settles the
+    /// their sessions and keep executing. Disconnect first settles the
     /// connection's pending interactions (approval by refusal, input by
-    /// no-answer) and clears this connection's bookkeeping; explicit
+    /// no-answer — unchanged semantics), then **detaches** every run and
+    /// session slot the connection owned: the run's owner becomes `None`, so
+    /// interactions the run raises afterwards are parked on the detached
+    /// control instead of a dead connection, and the next connection to
+    /// `resume_session`/`attach` the session adopts the run (see
+    /// [`Self::resume_session_for`]). A detached run can be stopped with an
+    /// explicit `cancel_run { run_id }` from any connection. Explicit
     /// `cancel_run`/`CancelRequest`/`shutdown` retain full cancel semantics.
     pub async fn on_client_disconnected(&self, conn_id: u64) {
         if let Ok(mut controls) = self.active_controls.lock() {
             for control in controls.values_mut() {
-                if control.owner_conn_id == conn_id {
+                if control.owner_conn_id == Some(conn_id) {
                     Self::settle_pending_control(control);
+                    control.owner_conn_id = None;
                 }
             }
         }
         let mut guard = self.inner.lock().await;
         guard.connection_sessions.remove(&conn_id);
         for slot in guard.sessions.values_mut() {
-            if slot.owner_conn_id == Some(conn_id) && slot.active_run_id.is_none() {
+            if slot.owner_conn_id == Some(conn_id) {
                 slot.owner_conn_id = None;
             }
         }
@@ -2025,10 +2091,10 @@ impl HostService {
             None => {
                 // Fall back to connection's own pending run so mismatch errors remain informative.
                 if let Some((&rid, _)) = controls.iter().find(|(_, control)| {
-                    control.owner_conn_id == conn_id && control.pending.is_some()
+                    control.owner_conn_id == Some(conn_id) && control.pending.is_some()
                 }) {
                     rid
-                } else if controls.values().any(|c| c.owner_conn_id == conn_id) {
+                } else if controls.values().any(|c| c.owner_conn_id == Some(conn_id)) {
                     return Err(DesktopError::new(
                         "stale_approval",
                         "No pending approval request is awaiting reply",
@@ -2045,7 +2111,10 @@ impl HostService {
         let control = controls.get_mut(&target_run).ok_or_else(|| {
             DesktopError::new("stale_approval", "No active run owns this approval request")
         })?;
-        if control.owner_conn_id != conn_id {
+        // Owner-only answers (D-073/D-077): a detached run's pending approval
+        // is answerable exclusively by the connection that adopted it via
+        // resume/attach — nobody else, not even by guessing the ids.
+        if control.owner_conn_id != Some(conn_id) {
             return Err(DesktopError::new(
                 "unauthorized_client",
                 "Approval request belongs to another client connection",
@@ -2140,10 +2209,10 @@ impl HostService {
             Some(rid) => rid,
             None => {
                 if let Some((&rid, _)) = controls.iter().find(|(_, control)| {
-                    control.owner_conn_id == conn_id && control.pending.is_some()
+                    control.owner_conn_id == Some(conn_id) && control.pending.is_some()
                 }) {
                     rid
-                } else if controls.values().any(|c| c.owner_conn_id == conn_id) {
+                } else if controls.values().any(|c| c.owner_conn_id == Some(conn_id)) {
                     return Err(DesktopError::new(
                         "stale_input",
                         "No pending input request is awaiting reply",
@@ -2160,7 +2229,8 @@ impl HostService {
         let control = controls.get_mut(&target_run).ok_or_else(|| {
             DesktopError::new("stale_input", "No active run owns this input request")
         })?;
-        if control.owner_conn_id != conn_id {
+        // Owner-only answers, mirroring `reply_approval_for` above.
+        if control.owner_conn_id != Some(conn_id) {
             return Err(DesktopError::new(
                 "unauthorized_client",
                 "Input request belongs to another client connection",
@@ -2271,7 +2341,7 @@ impl HostService {
                 .lock()
                 .map_err(|_| DesktopError::new("state_lock", "active control lock failed"))?;
             if let Some(control) = controls.get_mut(&run_id) {
-                if control.owner_conn_id != conn_id {
+                if control.owner_conn_id != Some(conn_id) {
                     return Err(DesktopError::new(
                         "unauthorized_client",
                         "Session run belongs to another client connection",
@@ -2436,11 +2506,27 @@ impl HostService {
             let mut guard = self.inner.lock().await;
             if let Some(slot) = guard.sessions.get_mut(&parsed_id) {
                 if slot.active_run_id.is_some() {
-                    if slot.owner_conn_id != Some(conn_id) {
+                    if slot.owner_conn_id.is_some_and(|owner| owner != conn_id) {
                         return Err(DesktopError::new(
                             "run_active",
                             "Target session has an active run owned by another client",
                         ));
+                    }
+                    // Detached run (D-107): its owning connection dropped and
+                    // nobody has adopted it yet. Resuming adopts it — this
+                    // connection becomes the run's owner, so it can answer the
+                    // pending interaction the run raised after the disconnect
+                    // (replayed in the returned bootstrap), steer, and cancel.
+                    if slot.owner_conn_id.is_none() {
+                        if let Some(run_id) = slot.active_run_id {
+                            if let Ok(mut controls) = self.active_controls.lock()
+                                && let Some(control) = controls.get_mut(&run_id)
+                                && control.owner_conn_id.is_none()
+                            {
+                                control.owner_conn_id = Some(conn_id);
+                            }
+                        }
+                        slot.owner_conn_id = Some(conn_id);
                     }
                     guard.connection_sessions.insert(conn_id, parsed_id);
                     drop(guard);
@@ -3132,40 +3218,7 @@ async fn drive_active_run(mut params: DriverParams) {
                 match maybe_req {
                     Some(req) => {
                         let secrets = params.secrets.snapshot().unwrap_or_default();
-                        let envelope = match &req {
-                            Request::Approval(approval, _) => {
-                                let formatted_call = redaction::redact_str(
-                                    &tool_format::call(&approval.tool, &approval.arguments, None),
-                                    &secrets,
-                                );
-                                let action = tool_format::approval_action(&approval.tool, &approval.arguments)
-                                    .map(|a| redaction::redact_str(&a, &secrets));
-                                DesktopStreamEnvelope::ApprovalNeeded(ApprovalRequestDto {
-                                    approval_id: approval.approval_id.clone(),
-                                    call_id: approval.call_id.clone(),
-                                    run_id: approval.run_id.0.to_string(),
-                                    tool: redaction::redact_str(&approval.tool, &secrets),
-                                    operation_summary: redaction::redact_str(&approval.operation_summary, &secrets),
-                                    arguments: redaction::redact_value(&approval.arguments, &secrets),
-                                    formatted_call,
-                                    action,
-                                    cwd: redaction::redact_str(&approval.cwd.to_string_lossy(), &secrets),
-                                    work_mode: approval.work_mode.into(),
-                                })
-                            }
-                            Request::Input(input, _) => {
-                                let input_id = format!("input_{}", params.run_id.0.simple());
-                                DesktopStreamEnvelope::InputNeeded(InputRequestDto {
-                                    input_id,
-                                    question: redaction::redact_str(&input.question, &secrets),
-                                    options: input
-                                        .options
-                                        .iter()
-                                        .map(|o| redaction::redact_str(o, &secrets))
-                                        .collect(),
-                                })
-                            }
-                        };
+                        let envelope = interaction_envelope(&req, params.run_id, &secrets);
                         if let Ok(mut controls) = params.active_controls.lock()
                             && let Some(active) = controls.get_mut(&params.run_id)
                         {
@@ -3455,6 +3508,62 @@ async fn drive_active_run(mut params: DriverParams) {
         && let Some(mut removed) = controls.remove(&params.run_id)
     {
         reject_pending_interaction(removed.pending.take());
+    }
+}
+
+/// Build the redacted wire DTO for a pending approval request. Shared by the
+/// driver (live delivery) and the bootstrap replay to an adopting client
+/// (D-107), so both surfaces carry byte-identical envelopes.
+fn approval_request_dto(approval: &ApprovalRequest, secrets: &[String]) -> ApprovalRequestDto {
+    let formatted_call = redaction::redact_str(
+        &tool_format::call(&approval.tool, &approval.arguments, None),
+        secrets,
+    );
+    let action = tool_format::approval_action(&approval.tool, &approval.arguments)
+        .map(|a| redaction::redact_str(&a, secrets));
+    ApprovalRequestDto {
+        approval_id: approval.approval_id.clone(),
+        call_id: approval.call_id.clone(),
+        run_id: approval.run_id.0.to_string(),
+        tool: redaction::redact_str(&approval.tool, secrets),
+        operation_summary: redaction::redact_str(&approval.operation_summary, secrets),
+        arguments: redaction::redact_value(&approval.arguments, secrets),
+        formatted_call,
+        action,
+        cwd: redaction::redact_str(&approval.cwd.to_string_lossy(), secrets),
+        work_mode: approval.work_mode.into(),
+    }
+}
+
+/// Build the redacted wire DTO for a pending clarification (`ask_user`). The
+/// `input_id` derives from the run id, so a replayed envelope is
+/// byte-identical to the one the driver delivered live.
+fn input_request_dto(input: &InputRequest, run_id: RunId, secrets: &[String]) -> InputRequestDto {
+    InputRequestDto {
+        input_id: format!("input_{}", run_id.0.simple()),
+        question: redaction::redact_str(&input.question, secrets),
+        options: input
+            .options
+            .iter()
+            .map(|o| redaction::redact_str(o, secrets))
+            .collect(),
+    }
+}
+
+/// Envelope for an interactive request raised on the run's confirmation/input
+/// channel. One construction site for live delivery and bootstrap replay.
+fn interaction_envelope(
+    request: &Request,
+    run_id: RunId,
+    secrets: &[String],
+) -> DesktopStreamEnvelope {
+    match request {
+        Request::Approval(approval, _) => {
+            DesktopStreamEnvelope::ApprovalNeeded(approval_request_dto(approval, secrets))
+        }
+        Request::Input(input, _) => {
+            DesktopStreamEnvelope::InputNeeded(input_request_dto(input, run_id, secrets))
+        }
     }
 }
 

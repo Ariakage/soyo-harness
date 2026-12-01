@@ -240,7 +240,13 @@ impl SoyoClient {
     }
 
     /// Cancel a run. `run_id: None` cancels every run this connection owns;
-    /// `Some(id)` targets that run from any session of the same user.
+    /// `Some(id)` targets that specific run. Ownership rules (D-107): a run
+    /// owned by another live connection cannot be cancelled cross-connection;
+    /// a **detached** run (its owner disconnected, nobody has adopted it yet)
+    /// can be cancelled by run_id from any connection — the documented escape
+    /// hatch for a run nobody can answer. Adopting the detached run via
+    /// [`attach`](Self::attach) makes this connection its owner and restores
+    /// owner-only cancel.
     pub async fn cancel_run(&self, run_id: Option<&str>) -> Result<bool, SdkError> {
         self.call("cancel_run", json!({ "run_id": run_id })).await
     }

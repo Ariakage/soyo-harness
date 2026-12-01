@@ -870,6 +870,17 @@ pub struct BootstrapStateDto {
     pub session: Option<ActiveSessionDto>,
     pub run_active: bool,
     pub active_run_id: Option<String>,
+    /// Pending approval the resolved session's active run is waiting on,
+    /// replayed to a client that adopts a detached run through
+    /// `resume_session`/`attach` (D-107). `None` when no run is active or the
+    /// run is not waiting on an approval.
+    #[serde(default)]
+    pub pending_approval: Option<ApprovalRequestDto>,
+    /// Pending clarification (`ask_user`) the active run is waiting on — the
+    /// input counterpart of `pending_approval` above. At most one of the two
+    /// is ever set.
+    #[serde(default)]
+    pub pending_input: Option<InputRequestDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
