@@ -439,6 +439,8 @@ function buildBootstrap(scene: PreviewScene): BootstrapStateDto_Serialize {
     session,
     run_active: activeAbort !== null && !activeAbort.cancelled,
     active_run_id: activeAbort ? "preview-run" : null,
+    pending_approval: null,
+    pending_input: null,
   };
 }
 

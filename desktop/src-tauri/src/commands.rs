@@ -88,8 +88,11 @@ pub async fn submit_prompt(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn cancel_run(state: State<'_, DesktopState>) -> Result<bool, DesktopError> {
-    state.cancel_run().await
+pub async fn cancel_run(
+    state: State<'_, DesktopState>,
+    run_id: Option<String>,
+) -> Result<bool, DesktopError> {
+    state.cancel_run(run_id.as_deref()).await
 }
 
 #[tauri::command]

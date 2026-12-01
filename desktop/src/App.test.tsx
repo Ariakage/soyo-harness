@@ -115,6 +115,8 @@ function sampleBootstrap(): BootstrapStateDto_Serialize {
     },
     run_active: false,
     active_run_id: null,
+    pending_approval: null,
+    pending_input: null,
   };
 }
 
@@ -312,7 +314,9 @@ describe("App Stage 3 runtime integration", () => {
     fireEvent.click(stopButtons[stopButtons.length - 1]);
 
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("cancel_run");
+      // Stop passes the active run id so the helper can cancel a detached
+      // run by id, not just runs this connection owns (review A-01).
+      expect(invokeMock).toHaveBeenCalledWith("cancel_run", { runId: "run_1" });
       expect(
         screen.getAllByText("claude-sonnet-4-5 · cancelled").length
       ).toBeGreaterThan(0);

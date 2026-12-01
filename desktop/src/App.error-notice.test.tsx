@@ -115,6 +115,8 @@ function sampleBootstrap(): BootstrapStateDto_Serialize {
     },
     run_active: false,
     active_run_id: null,
+    pending_approval: null,
+    pending_input: null,
   };
 }
 

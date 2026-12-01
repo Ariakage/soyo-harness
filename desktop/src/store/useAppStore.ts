@@ -828,6 +828,13 @@ export const useAppStore = create<AppState>((set, get) => {
           pendingMode: res.data.pending ?? null,
           compactionPending: res.data.compaction_pending,
           helperReconnecting: false,
+          // A polled run (owned by another client or adopted after a
+          // disconnect) has no local event stream, so the terminal frame that
+          // normally settles these never arrives — settle them as soon as the
+          // helper reports the run inactive.
+          ...(res.data.active_run
+            ? {}
+            : { cancelling: false, pendingApproval: null, pendingInput: null }),
         });
         if (wasActive && !res.data.active_run) {
           stopRunStatePoll();
@@ -1198,7 +1205,12 @@ export const useAppStore = create<AppState>((set, get) => {
     cancelActiveRun: async () => {
       set({ cancelling: true });
       try {
-        const res = await commands.cancelRun();
+        // Pass the active run id so the helper can cancel a detached run
+        // (its owning connection dropped, review A-01/D-107): without it the
+        // empty-form `cancel_run` only matches runs this connection owns,
+        // and the Stop button is a no-op against an orphan.
+        const runId = get().activeRunId;
+        const res = await commands.cancelRun(runId);
         if (res.status === "ok") {
           if (!res.data) {
             set({ cancelling: false, runActive: false, streamOwned: false });
@@ -1365,8 +1377,11 @@ export const useAppStore = create<AppState>((set, get) => {
           contextSkillsCount: null,
           contextEstimated: false,
           summaryLine: null,
-          pendingApproval: null,
-          pendingInput: null,
+          // A run left behind by a dropped connection can still be waiting on
+          // an approval or input. Resume adopts it and replays that pending
+          // interaction (D-107), so surface it instead of dropping the card.
+          pendingApproval: boot.pending_approval ?? null,
+          pendingInput: boot.pending_input ?? null,
           queuedPrompt: null,
           streamOwned: false,
           compactionPending: false,

@@ -365,8 +365,9 @@ impl DesktopState {
         result
     }
 
-    pub async fn cancel_run(&self) -> Result<bool, DesktopError> {
-        self.call_rpc("cancel_run", &json!({})).await
+    pub async fn cancel_run(&self, run_id: Option<&str>) -> Result<bool, DesktopError> {
+        self.call_rpc("cancel_run", &json!({ "run_id": run_id }))
+            .await
     }
 
     pub async fn get_run_state(&self) -> Result<RunStateDto, DesktopError> {

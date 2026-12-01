@@ -8,7 +8,7 @@ export const commands = {
 	getBootstrapState: () => typedError<BootstrapStateDto_Serialize, DesktopError>(__TAURI_INVOKE("get_bootstrap_state")),
 	newSession: () => typedError<ActiveSessionDto_Serialize, DesktopError>(__TAURI_INVOKE("new_session")),
 	submitPrompt: (prompt: string, attachments: AttachmentTokenDto[], sessionId: string | null, createNew: boolean | null, onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("submit_prompt", { prompt, attachments, sessionId, createNew, onEvent })),
-	cancelRun: () => typedError<boolean, DesktopError>(__TAURI_INVOKE("cancel_run")),
+	cancelRun: (runId: string | null) => typedError<boolean, DesktopError>(__TAURI_INVOKE("cancel_run", { runId })),
 	compactSession: (onEvent: Channel<DesktopStreamEnvelope_Deserialize>) => typedError<SubmitPromptResultDto_Serialize, DesktopError>(__TAURI_INVOKE("compact_session", { onEvent })),
 	getRunState: () => typedError<RunStateDto_Serialize, DesktopError>(__TAURI_INVOKE("get_run_state")),
 	getUsageStats: (days: number, utcOffsetMinutes: number | null) => typedError<UsageStatsDto, DesktopError>(__TAURI_INVOKE("get_usage_stats", { days, utcOffsetMinutes })),
@@ -205,6 +205,19 @@ export type BootstrapStateDto_Deserialize = {
 	session?: ActiveSessionDto_Deserialize | null,
 	run_active: boolean,
 	active_run_id?: string | null,
+	/**
+	 *  Pending approval the resolved session's active run is waiting on,
+	 *  replayed to a client that adopts a detached run through
+	 *  `resume_session`/`attach` (D-107). `None` when no run is active or the
+	 *  run is not waiting on an approval.
+	 */
+	pending_approval?: ApprovalRequestDto_Deserialize | null,
+	/**
+	 *  Pending clarification (`ask_user`) the active run is waiting on — the
+	 *  input counterpart of `pending_approval` above. At most one of the two
+	 *  is ever set.
+	 */
+	pending_input?: InputRequestDto | null,
 };
 
 export type BootstrapStateDto_Serialize = {
@@ -228,6 +241,19 @@ export type BootstrapStateDto_Serialize = {
 	session: ActiveSessionDto_Serialize | null,
 	run_active: boolean,
 	active_run_id: string | null,
+	/**
+	 *  Pending approval the resolved session's active run is waiting on,
+	 *  replayed to a client that adopts a detached run through
+	 *  `resume_session`/`attach` (D-107). `None` when no run is active or the
+	 *  run is not waiting on an approval.
+	 */
+	pending_approval: ApprovalRequestDto_Serialize | null,
+	/**
+	 *  Pending clarification (`ask_user`) the active run is waiting on — the
+	 *  input counterpart of `pending_approval` above. At most one of the two
+	 *  is ever set.
+	 */
+	pending_input: InputRequestDto | null,
 };
 
 export type CheckpointConfirmResultDto = {
