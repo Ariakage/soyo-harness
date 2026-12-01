@@ -1,8 +1,13 @@
 //! User-level desktop preferences and global instructions files under `~/.soyo/`.
 //! Blocking file IO is offloaded to the blocking pool (`tokio::task::spawn_blocking`).
+//! Every desktop-preferences read-modify-write cycle is serialized by a
+//! process-wide lock and published through a unique temp file, so concurrent
+//! fire-and-forget updates cannot interleave or reset each other's fields.
 
 use soyo_ipc::types::{DesktopError, DesktopPrefsDto, GlobalPromptDto};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 fn home_dir() -> Result<PathBuf, DesktopError> {
     let home = std::env::var("HOME")
@@ -21,18 +26,43 @@ fn desktop_prefs_path() -> Result<PathBuf, DesktopError> {
     Ok(soyo_home_dir()?.join("desktop_prefs.json"))
 }
 
-pub fn load_desktop_prefs() -> DesktopPrefsDto {
-    let Ok(path) = desktop_prefs_path() else {
-        return DesktopPrefsDto::default();
-    };
+/// Serializes desktop-preferences read-modify-write cycles inside the helper
+/// process. Locale, theme and recent-workspace updates arrive fire-and-forget
+/// from the frontend and may overlap on the blocking pool; without
+/// serialization the later cycle replays a stale snapshot and silently resets
+/// the fields the earlier cycle had written.
+static PREFS_MUTEX: Mutex<()> = Mutex::new(());
+
+fn prefs_guard() -> MutexGuard<'static, ()> {
+    // The lock only serializes cycles: a panic inside one leaves the document
+    // on disk untouched because the atomic save is its last step, so a
+    // poisoned lock protects nothing — recover it and keep serving updates.
+    PREFS_MUTEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn load_prefs_at(path: &Path) -> DesktopPrefsDto {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<DesktopPrefsDto>(&raw).ok())
         .unwrap_or_default()
 }
 
-fn save_desktop_prefs(prefs: &DesktopPrefsDto) -> Result<(), DesktopError> {
-    let path = desktop_prefs_path()?;
+/// One serialized read-modify-write cycle: load the current document, let `f`
+/// mutate it (an error from `f` skips the save), then publish atomically.
+fn modify_prefs_at<T>(
+    path: &Path,
+    f: impl FnOnce(&mut DesktopPrefsDto) -> Result<T, DesktopError>,
+) -> Result<T, DesktopError> {
+    let _guard = prefs_guard();
+    let mut prefs = load_prefs_at(path);
+    let value = f(&mut prefs)?;
+    save_prefs_at(path, &prefs)?;
+    Ok(value)
+}
+
+fn save_prefs_at(path: &Path, prefs: &DesktopPrefsDto) -> Result<(), DesktopError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
             DesktopError::new(
@@ -43,14 +73,38 @@ fn save_desktop_prefs(prefs: &DesktopPrefsDto) -> Result<(), DesktopError> {
     }
     let raw = serde_json::to_string_pretty(prefs)
         .map_err(|err| DesktopError::new("io_error", format!("Failed to encode prefs: {err}")))?;
-    let tmp = path.with_file_name(format!("desktop_prefs.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, raw).map_err(|err| {
+    // A unique temp name per write: concurrent cycles must never share a temp
+    // file, or their contents interleave and one rename publishes a torn or
+    // invalid document while the other fails outright.
+    let tmp = path.with_file_name(format!(
+        "desktop_prefs.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::now_v7().simple()
+    ));
+    let mut file = std::fs::File::create(&tmp).map_err(|err| {
         DesktopError::new(
             "io_error",
             format!("Failed to write {}: {err}", tmp.display()),
         )
     })?;
-    std::fs::rename(&tmp, &path).map_err(|err| {
+    if let Err(err) = file.write_all(raw.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DesktopError::new(
+            "io_error",
+            format!("Failed to write {}: {err}", tmp.display()),
+        ));
+    }
+    // Sync before the rename so a crash cannot publish an empty document.
+    if let Err(err) = file.sync_all() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DesktopError::new(
+            "io_error",
+            format!("Failed to sync {}: {err}", tmp.display()),
+        ));
+    }
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
         DesktopError::new(
             "io_error",
             format!("Failed to replace {}: {err}", path.display()),
@@ -106,7 +160,10 @@ where
 }
 
 pub async fn get_desktop_prefs() -> Result<DesktopPrefsDto, DesktopError> {
-    run_prefs_blocking(|| Ok(load_desktop_prefs())).await
+    // A plain read takes no lock: the atomic rename publish means a reader
+    // always observes one complete document, never a partial one.
+    let path = desktop_prefs_path()?;
+    run_prefs_blocking(move || Ok(load_prefs_at(&path))).await
 }
 
 /// Upper bound on the persisted workspace history; older entries drop off.
@@ -125,37 +182,116 @@ fn push_recent_workspace(list: &mut Vec<String>, path: String) {
 /// persistence failures never block the workspace switch itself.
 pub async fn add_recent_workspace(path: String) {
     let _ = run_prefs_blocking(move || {
-        let mut prefs = load_desktop_prefs();
-        push_recent_workspace(&mut prefs.recent_workspaces, path);
-        save_desktop_prefs(&prefs)?;
-        Ok(prefs)
+        let prefs_path = desktop_prefs_path()?;
+        modify_prefs_at(&prefs_path, |prefs| {
+            push_recent_workspace(&mut prefs.recent_workspaces, path);
+            Ok(())
+        })
     })
     .await;
 }
 
 pub async fn set_nickname(nickname: Option<String>) -> Result<DesktopPrefsDto, DesktopError> {
+    let path = desktop_prefs_path()?;
     run_prefs_blocking(move || {
-        let mut prefs = load_desktop_prefs();
-        prefs.nickname = nickname
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        save_desktop_prefs(&prefs)?;
-        Ok(prefs)
+        modify_prefs_at(&path, |prefs| {
+            prefs.nickname = nickname
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            Ok(prefs.clone())
+        })
     })
     .await
 }
 
 pub async fn set_avatar(source_path: Option<String>) -> Result<DesktopPrefsDto, DesktopError> {
+    let path = desktop_prefs_path()?;
     run_prefs_blocking(move || {
-        let mut prefs = load_desktop_prefs();
-        prefs.avatar_data = match source_path {
-            Some(path) => Some(read_avatar_data_url(&path)?),
-            None => None,
-        };
-        save_desktop_prefs(&prefs)?;
-        Ok(prefs)
+        modify_prefs_at(&path, |prefs| {
+            prefs.avatar_data = match source_path {
+                Some(path) => Some(read_avatar_data_url(&path)?),
+                None => None,
+            };
+            Ok(prefs.clone())
+        })
     })
     .await
+}
+
+/// Validate and apply one `update_desktop_prefs` payload onto `prefs` in
+/// field order. A validation error skips the caller's save, so the document
+/// on disk stays unchanged even though `prefs` may hold earlier fields.
+fn apply_prefs_update(
+    prefs: &mut DesktopPrefsDto,
+    theme: Option<String>,
+    font_size: Option<u16>,
+    conversation_font: Option<String>,
+    reduce_motion: Option<bool>,
+    inspector_open: Option<bool>,
+    recent_workspaces: Option<Vec<String>>,
+    locale: Option<String>,
+) -> Result<(), DesktopError> {
+    if let Some(workspaces) = recent_workspaces {
+        let mut cleaned: Vec<String> = Vec::new();
+        for entry in workspaces {
+            let trimmed = entry.trim().to_owned();
+            if !trimmed.is_empty() && !cleaned.contains(&trimmed) {
+                cleaned.push(trimmed);
+            }
+        }
+        cleaned.truncate(RECENT_WORKSPACES_MAX);
+        prefs.recent_workspaces = cleaned;
+    }
+    if let Some(theme) = theme {
+        match theme.as_str() {
+            "system" | "light" | "dark" => prefs.theme = Some(theme),
+            _ => {
+                return Err(DesktopError::new(
+                    "invalid_args",
+                    "Theme must be 'system', 'light', or 'dark'",
+                ));
+            }
+        }
+    }
+    if let Some(size) = font_size {
+        if matches!(size, 13 | 14 | 16) {
+            prefs.font_size = Some(size);
+        } else {
+            return Err(DesktopError::new(
+                "invalid_args",
+                "Font size must be 13, 14, or 16",
+            ));
+        }
+    }
+    if let Some(font) = conversation_font {
+        match font.as_str() {
+            "default" | "serif" | "system" => prefs.conversation_font = Some(font),
+            _ => {
+                return Err(DesktopError::new(
+                    "invalid_args",
+                    "Conversation font must be 'default', 'serif', or 'system'",
+                ));
+            }
+        }
+    }
+    if let Some(reduce) = reduce_motion {
+        prefs.reduce_motion = Some(reduce);
+    }
+    if let Some(open) = inspector_open {
+        prefs.inspector_open = Some(open);
+    }
+    if let Some(locale) = locale {
+        match locale.as_str() {
+            "en-US" | "zh-CN" | "zh-TW" => prefs.locale = Some(locale),
+            _ => {
+                return Err(DesktopError::new(
+                    "invalid_args",
+                    "Locale must be 'en-US', 'zh-CN', or 'zh-TW'",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn update_desktop_prefs(
@@ -167,70 +303,21 @@ pub async fn update_desktop_prefs(
     recent_workspaces: Option<Vec<String>>,
     locale: Option<String>,
 ) -> Result<DesktopPrefsDto, DesktopError> {
+    let path = desktop_prefs_path()?;
     run_prefs_blocking(move || {
-        let mut prefs = load_desktop_prefs();
-        if let Some(workspaces) = recent_workspaces {
-            let mut cleaned: Vec<String> = Vec::new();
-            for entry in workspaces {
-                let trimmed = entry.trim().to_owned();
-                if !trimmed.is_empty() && !cleaned.contains(&trimmed) {
-                    cleaned.push(trimmed);
-                }
-            }
-            cleaned.truncate(RECENT_WORKSPACES_MAX);
-            prefs.recent_workspaces = cleaned;
-        }
-        if let Some(theme) = theme {
-            match theme.as_str() {
-                "system" | "light" | "dark" => prefs.theme = Some(theme),
-                _ => {
-                    return Err(DesktopError::new(
-                        "invalid_args",
-                        "Theme must be 'system', 'light', or 'dark'",
-                    ));
-                }
-            }
-        }
-        if let Some(size) = font_size {
-            if matches!(size, 13 | 14 | 16) {
-                prefs.font_size = Some(size);
-            } else {
-                return Err(DesktopError::new(
-                    "invalid_args",
-                    "Font size must be 13, 14, or 16",
-                ));
-            }
-        }
-        if let Some(font) = conversation_font {
-            match font.as_str() {
-                "default" | "serif" | "system" => prefs.conversation_font = Some(font),
-                _ => {
-                    return Err(DesktopError::new(
-                        "invalid_args",
-                        "Conversation font must be 'default', 'serif', or 'system'",
-                    ));
-                }
-            }
-        }
-        if let Some(reduce) = reduce_motion {
-            prefs.reduce_motion = Some(reduce);
-        }
-        if let Some(open) = inspector_open {
-            prefs.inspector_open = Some(open);
-        }
-        if let Some(locale) = locale {
-            match locale.as_str() {
-                "en-US" | "zh-CN" | "zh-TW" => prefs.locale = Some(locale),
-                _ => {
-                    return Err(DesktopError::new(
-                        "invalid_args",
-                        "Locale must be 'en-US', 'zh-CN', or 'zh-TW'",
-                    ));
-                }
-            }
-        }
-        save_desktop_prefs(&prefs)?;
-        Ok(prefs)
+        modify_prefs_at(&path, |prefs| {
+            apply_prefs_update(
+                prefs,
+                theme,
+                font_size,
+                conversation_font,
+                reduce_motion,
+                inspector_open,
+                recent_workspaces,
+                locale,
+            )?;
+            Ok(prefs.clone())
+        })
     })
     .await
 }
@@ -310,7 +397,11 @@ pub async fn set_global_prompt(content: String) -> Result<GlobalPromptDto, Deskt
 
 #[cfg(test)]
 mod tests {
-    use super::push_recent_workspace;
+    use super::{
+        apply_prefs_update, load_prefs_at, modify_prefs_at, push_recent_workspace,
+        run_prefs_blocking,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn push_recent_workspace_prepends_and_dedupes() {
@@ -330,5 +421,92 @@ mod tests {
         assert_eq!(list.len(), 12);
         assert!(list.iter().all(|entry| !entry.trim().is_empty()));
         assert!(!list.contains(&"/w19".to_string()));
+    }
+
+    #[tokio::test]
+    async fn concurrent_prefs_cycles_converge_and_stay_parseable() {
+        // `A-09`: locale, theme and recents updates arrive fire-and-forget and
+        // may overlap on the blocking pool. Cycles must serialize (no field is
+        // reset by a stale snapshot), and each publish must leave a complete
+        // document (no interleaved temp file, ever).
+        let root = tempfile::tempdir().unwrap();
+        let prefs_path = root.path().join("desktop_prefs.json");
+        let writers: Vec<_> = (0..64u32)
+            .map(|round| {
+                let prefs_path = prefs_path.clone();
+                tokio::spawn(run_prefs_blocking(move || {
+                    modify_prefs_at(&prefs_path, |prefs| {
+                        if round % 2 == 0 {
+                            apply_prefs_update(
+                                prefs,
+                                Some("dark".into()),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )?;
+                        } else {
+                            // Locale via the field-level setter; recents via
+                            // the incremental push used by
+                            // `add_recent_workspace`, so the list grows
+                            // monotonically and caps at 12.
+                            apply_prefs_update(
+                                prefs,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some("zh-CN".into()),
+                            )?;
+                            push_recent_workspace(
+                                &mut prefs.recent_workspaces,
+                                format!("/ws/{round}"),
+                            );
+                        }
+                        Ok(())
+                    })
+                }))
+            })
+            .collect();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let reader_stop = stop.clone();
+        let reader_path = prefs_path.clone();
+        let reader = tokio::spawn(async move {
+            let mut complete_reads = 0u32;
+            let mut invalid_documents = 0u32;
+            while !reader_stop.load(Ordering::Relaxed) {
+                match std::fs::read_to_string(&reader_path) {
+                    Ok(raw) => {
+                        complete_reads += 1;
+                        if serde_json::from_str::<soyo_ipc::types::DesktopPrefsDto>(&raw).is_err() {
+                            invalid_documents += 1;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => invalid_documents += 1,
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            (complete_reads, invalid_documents)
+        });
+        for writer in writers {
+            let result = writer.await.unwrap();
+            assert!(result.is_ok(), "prefs cycle failed: {:?}", result.err());
+        }
+        stop.store(true, Ordering::Relaxed);
+        let (complete_reads, invalid_documents) = reader.await.unwrap();
+        assert!(complete_reads > 0, "reader observed no published document");
+        assert_eq!(
+            invalid_documents, 0,
+            "a concurrent reader saw a document that did not parse"
+        );
+        let final_prefs = load_prefs_at(&prefs_path);
+        assert_eq!(final_prefs.theme.as_deref(), Some("dark"));
+        assert_eq!(final_prefs.locale.as_deref(), Some("zh-CN"));
+        assert_eq!(final_prefs.recent_workspaces.len(), 12);
     }
 }
