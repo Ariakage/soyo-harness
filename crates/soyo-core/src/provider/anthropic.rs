@@ -698,6 +698,30 @@ fn parse_blocks(
     let text = items
         .iter()
         .any(|item| matches!(item, HistoryItem::AssistantText(s) if !s.is_empty()));
+    if stop == "pause_turn" {
+        // A pause carries the accumulated prefix; it may end right after a
+        // bare `server_tool_use` without any visible text, but a client tool
+        // call or an empty message would be contradictory.
+        if tools {
+            return Err(failure(
+                "invalid_model_response",
+                "paused message includes a client tool call",
+            ));
+        }
+        if items.is_empty() {
+            return Err(failure(
+                "invalid_model_response",
+                "paused message carries no content",
+            ));
+        }
+        if invalid_input {
+            return Err(failure(
+                "invalid_model_response",
+                "tool input JSON is invalid or incomplete",
+            ));
+        }
+        return Ok(ParsedBlocks::Paused(items));
+    }
     if (stop == "tool_use") != tools || (!tools && !text) {
         return Err(failure(
             "invalid_model_response",
@@ -709,9 +733,6 @@ fn parse_blocks(
             "invalid_model_response",
             "tool input JSON is invalid or incomplete",
         ));
-    }
-    if stop == "pause_turn" {
-        return Ok(ParsedBlocks::Paused(items));
     }
     Ok(ParsedBlocks::Complete(items))
 }
