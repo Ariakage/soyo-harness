@@ -2484,4 +2484,164 @@ describe("App Stage 3 runtime integration", () => {
       expect(input.value).toBe("Second prompt");
     });
   });
+
+  it("keeps the edit affordance disabled for turns that follow media", async () => {
+    const boot = sampleBootstrap();
+    const source = boot.session!;
+    source.messages = [
+      {
+        id: "restored-1",
+        role: "user",
+        label: "You",
+        text: "First prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 0,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+      {
+        id: "restored-2",
+        role: "tool",
+        label: "Tool · browser_screenshot · c1",
+        text: "screenshot saved",
+        streaming: false,
+        truncated: false,
+        tool_call_id: "c1",
+        tool_name: "browser_screenshot",
+        tool_summary: null,
+        tool_ok: true,
+        media_refs: ["soyo-media://media_snapshot_reference"],
+      },
+      {
+        id: "restored-3",
+        role: "user",
+        label: "You",
+        text: "Second prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 2,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+    ];
+    const forkCalls: Array<{ sessionId: string; ordinal: number }> = [];
+    invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "list_sessions") return samplePage();
+        if (cmd === "fork_session_at") {
+          forkCalls.push(args as { sessionId: string; ordinal: number });
+          return null;
+        }
+        return null;
+      }
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getAllByText("Second prompt").length).toBeGreaterThan(0);
+    });
+
+    // The first turn precedes any media and stays editable.
+    expect(
+      screen.getAllByTitle(
+        "Edit message — forks the conversation to just before it"
+      ).length
+    ).toBe(1);
+    // The turn after the screenshot is blocked and never calls the fork.
+    const blocked = screen.getByTitle(
+      "Edit message — unavailable while earlier turns carry attachments or media"
+    );
+    expect((blocked as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(blocked);
+    await act(async () => {});
+    expect(forkCalls).toEqual([]);
+  });
+
+  it("seeds the composer with an attachment hint when the edited message had media", async () => {
+    const boot = sampleBootstrap();
+    const source = boot.session!;
+    source.messages = [
+      {
+        id: "restored-1",
+        role: "user",
+        label: "You",
+        text: "First prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 0,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: [],
+      },
+      {
+        id: "restored-2",
+        role: "user",
+        label: "You",
+        text: "Second prompt",
+        streaming: false,
+        truncated: false,
+        ordinal: 2,
+        tool_call_id: null,
+        tool_name: null,
+        tool_summary: null,
+        tool_ok: null,
+        media_refs: ["soyo-media://media_snapshot_reference"],
+      },
+    ];
+    const forkedId = "01930000-0000-7000-8000-0000000000f2";
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_bootstrap_state") return boot;
+      if (cmd === "list_sessions") return samplePage();
+      if (cmd === "fork_session_at") {
+        return {
+          bootstrap: {
+            ...boot,
+            session: {
+              ...source,
+              id: forkedId,
+              title: "First prompt",
+              messages: source.messages.slice(0, 1),
+            },
+          },
+          recovered_runs: 0,
+          recovered_tools: 0,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getAllByText("Second prompt").length).toBeGreaterThan(0);
+    });
+
+    // The attachment sits on the edited message itself, so the turn stays
+    // editable — only turns *after* media are blocked.
+    const editButtons = screen.getAllByTitle(
+      "Edit message — forks the conversation to just before it"
+    );
+    expect(editButtons.length).toBe(2);
+    fireEvent.click(editButtons[1]);
+
+    await waitFor(() => {
+      expect(useAppStore.getState().sessionId).toBe(forkedId);
+    });
+    await waitFor(() => {
+      const input = screen.getByLabelText("Prompt input") as HTMLTextAreaElement;
+      expect(input.value).toBe("Second prompt");
+    });
+    expect(
+      screen.getByTestId("composer-dropped-attachment-hint").textContent
+    ).toContain("Attachments from the original message are not carried over");
+  });
 });

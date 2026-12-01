@@ -1654,7 +1654,25 @@ export function App() {
                       </div>
                     )}
 
-                    {messages.flatMap((msg, index) => {
+                    {/* A rewind fork refuses prefixes that reference media
+                        owned by the source session, so the edit affordance
+                        stays disabled for turns that follow any media. The
+                        visible window is best effort: media trimmed out of
+                        the rendered history still refuses server-side with a
+                        surfaced error. */}
+                    {(() => {
+                      const mediaBeforeIndex: boolean[] = [];
+                      let mediaSeen = false;
+                      for (const msg of messages) {
+                        mediaBeforeIndex.push(mediaSeen);
+                        if (
+                          (msg.role === "tool" && msg.mediaRefs.length > 0) ||
+                          msg.hadAttachments === true
+                        ) {
+                          mediaSeen = true;
+                        }
+                      }
+                      return messages.flatMap((msg, index) => {
                       if (
                         activityCollapsed &&
                         (msg.role === "tool" || msg.role === "thinking")
@@ -1664,6 +1682,7 @@ export function App() {
                       const cards = activityCollapsed
                         ? undefined
                         : thinkingCards.get(index);
+                      const prefixHasMedia = mediaBeforeIndex[index] === true;
                       const element = (() => {
                       if (msg.role === "user") {
                         return (
@@ -1710,13 +1729,22 @@ export function App() {
                                         // conversation, where the home
                                         // composer mounts and only the
                                         // store-backed seed survives.
-                                        setRestoredDraft(msg.text);
+                                        setRestoredDraft(
+                                          msg.text,
+                                          msg.hadAttachments === true
+                                        );
                                       }
                                     }
                                   );
                                 }}
-                                disabled={runActive || msg.ordinal == null}
-                                title={t.home.editMessage}
+                                disabled={
+                                  runActive || msg.ordinal == null || prefixHasMedia
+                                }
+                                title={
+                                  prefixHasMedia
+                                    ? t.home.editMessageMediaBlocked
+                                    : t.home.editMessage
+                                }
                                 className="hover:text-[var(--text-primary)] disabled:opacity-40"
                               >
                                 <Pencil className="h-3 w-3" strokeWidth={1.75} />
@@ -1861,7 +1889,8 @@ export function App() {
                         );
                       }
                       return nodes;
-                    })}
+                      });
+                    })()}
 
                     {[...thinkingCards.entries()]
                       .filter(([position]) => position >= messages.length)
