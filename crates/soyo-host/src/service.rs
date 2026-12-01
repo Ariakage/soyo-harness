@@ -2533,13 +2533,12 @@ impl HostService {
                     // pending interaction the run raised after the disconnect
                     // (replayed in the returned bootstrap), steer, and cancel.
                     if slot.owner_conn_id.is_none() {
-                        if let Some(run_id) = slot.active_run_id {
-                            if let Ok(mut controls) = self.active_controls.lock()
-                                && let Some(control) = controls.get_mut(&run_id)
-                                && control.owner_conn_id.is_none()
-                            {
-                                control.owner_conn_id = Some(conn_id);
-                            }
+                        if let Some(run_id) = slot.active_run_id
+                            && let Ok(mut controls) = self.active_controls.lock()
+                            && let Some(control) = controls.get_mut(&run_id)
+                            && control.owner_conn_id.is_none()
+                        {
+                            control.owner_conn_id = Some(conn_id);
                         }
                         slot.owner_conn_id = Some(conn_id);
                     }

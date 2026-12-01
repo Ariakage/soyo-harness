@@ -545,7 +545,7 @@ mod tests {
 
         // Same inode, different size: the file was rewritten in place.
         std::fs::write(&file, b"much longer content now").unwrap();
-        let err = verify_staged_identities(&drafts, &[token.clone()]).unwrap_err();
+        let err = verify_staged_identities(&drafts, std::slice::from_ref(&token)).unwrap_err();
         assert_eq!(err.code, "attachment_changed");
 
         // Deleted between staging and submit.

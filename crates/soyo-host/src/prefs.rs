@@ -218,11 +218,9 @@ pub async fn set_avatar(source_path: Option<String>) -> Result<DesktopPrefsDto, 
     .await
 }
 
-/// Validate and apply one `update_desktop_prefs` payload onto `prefs` in
-/// field order. A validation error skips the caller's save, so the document
-/// on disk stays unchanged even though `prefs` may hold earlier fields.
-fn apply_prefs_update(
-    prefs: &mut DesktopPrefsDto,
+/// Field-wise update payload for one `update_desktop_prefs` call.
+#[derive(Default)]
+struct PrefsUpdate {
     theme: Option<String>,
     font_size: Option<u16>,
     conversation_font: Option<String>,
@@ -230,7 +228,24 @@ fn apply_prefs_update(
     inspector_open: Option<bool>,
     recent_workspaces: Option<Vec<String>>,
     locale: Option<String>,
+}
+
+/// Validate and apply one `update_desktop_prefs` payload onto `prefs` in
+/// field order. A validation error skips the caller's save, so the document
+/// on disk stays unchanged even though `prefs` may hold earlier fields.
+fn apply_prefs_update(
+    prefs: &mut DesktopPrefsDto,
+    update: PrefsUpdate,
 ) -> Result<(), DesktopError> {
+    let PrefsUpdate {
+        theme,
+        font_size,
+        conversation_font,
+        reduce_motion,
+        inspector_open,
+        recent_workspaces,
+        locale,
+    } = update;
     if let Some(workspaces) = recent_workspaces {
         let mut cleaned: Vec<String> = Vec::new();
         for entry in workspaces {
@@ -308,13 +323,15 @@ pub async fn update_desktop_prefs(
         modify_prefs_at(&path, |prefs| {
             apply_prefs_update(
                 prefs,
-                theme,
-                font_size,
-                conversation_font,
-                reduce_motion,
-                inspector_open,
-                recent_workspaces,
-                locale,
+                PrefsUpdate {
+                    theme,
+                    font_size,
+                    conversation_font,
+                    reduce_motion,
+                    inspector_open,
+                    recent_workspaces,
+                    locale,
+                },
             )?;
             Ok(prefs.clone())
         })
@@ -398,7 +415,7 @@ pub async fn set_global_prompt(content: String) -> Result<GlobalPromptDto, Deskt
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_prefs_update, load_prefs_at, modify_prefs_at, push_recent_workspace,
+        PrefsUpdate, apply_prefs_update, load_prefs_at, modify_prefs_at, push_recent_workspace,
         run_prefs_blocking,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -439,13 +456,10 @@ mod tests {
                         if round % 2 == 0 {
                             apply_prefs_update(
                                 prefs,
-                                Some("dark".into()),
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
+                                PrefsUpdate {
+                                    theme: Some("dark".into()),
+                                    ..PrefsUpdate::default()
+                                },
                             )?;
                         } else {
                             // Locale via the field-level setter; recents via
@@ -454,13 +468,10 @@ mod tests {
                             // monotonically and caps at 12.
                             apply_prefs_update(
                                 prefs,
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                                Some("zh-CN".into()),
+                                PrefsUpdate {
+                                    locale: Some("zh-CN".into()),
+                                    ..PrefsUpdate::default()
+                                },
                             )?;
                             push_recent_workspace(
                                 &mut prefs.recent_workspaces,
