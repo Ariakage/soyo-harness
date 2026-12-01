@@ -57,10 +57,16 @@
 
 - **断线≠取消**：run 由 session 的 `active_run_id` 绑定，不归发起它的
   socket 连接所有。SDK `detach()`（或连接意外断开）**不取消**在跑 run；
-  helper 仅按拒绝/不作答收口该连接的 pending approval/input 并清除
-  `owner_conn_id`/`connection_sessions` 标记，run 继续执行至终态。
-- **attach/detach 是显式操作**：`attach(session_id)` 让连接重新绑定到
-  会话（`resume_session(session_id, false)` 的别名）；`detach()` 仅结束
+  helper 仅按拒绝/不作答收口该连接的 pending approval/input，随后把该
+  run 与 session 槽位的属主清空（detached 状态），run 继续执行至终态。
+- **attach 接管 detached run**：`attach(session_id)`（即
+  `resume_session(session_id, false)`）对属主已断开的会话放行接管——
+  新连接成为该 run 的属主，可应答其挂起交互、steer 与取消。返回的
+  bootstrap 携带 `pending_approval`/`pending_input`，重放该 run 当前
+  等待的审批或澄清（与实时投递使用同一套脱敏 DTO），接管方据此即可
+  作答。属主仍在线的会话仍以 `run_active` 拒绝他人 resume。
+- **应答归属**：`reply_approval`/`reply_input` 只接受 run 属主连接；
+  detached 期间无人可答，直到有连接经 attach 接管。`detach()` 仅结束
   本连接侧订阅，run 继续执行。
 - **事件重订阅（内部方法，未冻结）**：helper 另提供内部方法
   `subscribe_run { run_id }`（不属于上表 16 个冻结方法）：对仍在跑的 run
@@ -72,16 +78,15 @@
   （lagged）或 run 结束时流转为关闭。已结束的 run 没有活动控制，
   `subscribe_run` 返回 `run_not_active`，终态只能经快照读取。该方法的
   语义在 0.x 内可演进，成熟后方纳入冻结面。
-- **已知限制（待产品决策）**：`reply_approval`/`reply_input` 仍按
-  `owner_conn_id == conn_id` 校验应答归属。客户端断线后以**新连接**重连，
-  可经 `subscribe_run` **观察**在跑 run，但**不能应答**其挂起的审批/澄清
-  ——pending 交互仍登记在已断开的旧连接名下。因此一个交互式 run 若在属主
-  连接断开后才首次需要审批/澄清，将一直挂起等待无合法客户端可送达的应答，
-  直到被显式 `cancel_run` 取消。重连后的控制转移（把 pending 交互改绑到
-  会话而非连接、或引入显式控制移交握手）需要单独的产品决策记录，本批不
-  实现；在此之前，需要人工干预的远程交互式 run 不应依赖断线续答。
-- 同一用户的另一客户端仍可通过带显式 `run_id` 的 `cancel_run` 取消任一
-  run；对非自有 run 只读观察。
+- **交互式 run 的断线续答**：属主连接断开后，run 之后新产生的审批/
+  澄清登记在无属主的 control 上；任何连接此时应答都会得到
+  `unauthorized_client`。以 `attach` 接管该会话后即可作答（bootstrap
+  重放 + `subscribe_run` 观察），因此断线不再把交互式 run 锁死到只能
+  `cancel_run` 或重启 helper。
+- **取消归属**：`cancel_run { run_id }` 在 run 有在线属主时只允许属主
+  连接调用；属主断开后的 detached run 例外放行任何连接（孤儿 run 的
+  兜底出口）；不带 `run_id` 的 `cancel_run` 只匹配本连接拥有的 run。
+  对非自有 run 只读观察。
 - 该语义取代「客户端断开即中止工作」的直觉默认；D-077 第 (4) 条描述的
   「所属连接关闭时取消其全部 Run」已按 D-107 修正为上述模型。
 
