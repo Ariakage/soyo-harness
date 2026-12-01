@@ -1092,6 +1092,78 @@ scopes = ["docs:read"]
         }
     }
 
+    /// QueueModel whose first request blocks until the test releases it, so a
+    /// run can be parked mid-flight (before it raises any approval) while the
+    /// test manipulates connection state.
+    struct GatedQueueModel {
+        turns: Mutex<VecDeque<Vec<ModelUpdate>>>,
+        entered: mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+        gated: std::sync::atomic::AtomicBool,
+    }
+
+    impl GatedQueueModel {
+        fn new(
+            turns: Vec<Vec<ModelUpdate>>,
+            entered: mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+        ) -> Self {
+            Self {
+                turns: Mutex::new(VecDeque::from(turns)),
+                entered,
+                gated: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+    }
+
+    struct GatedQueueStream {
+        release: Option<tokio::sync::oneshot::Receiver<()>>,
+        updates: VecDeque<ModelUpdate>,
+    }
+
+    impl Model for GatedQueueModel {
+        fn start<'a>(
+            &'a self,
+            _request: &'a ModelRequest,
+            _cancel: &'a dyn Cancellation,
+        ) -> Operation<'a, Box<dyn ModelStream>> {
+            let entered = self.entered.clone();
+            let gated = self.gated.swap(false, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                let release = if gated {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let _ = entered.send(tx);
+                    Some(rx)
+                } else {
+                    None
+                };
+                let updates = self.turns.lock().unwrap().pop_front().unwrap_or_default();
+                Ok(Box::new(GatedQueueStream {
+                    release,
+                    updates: VecDeque::from(updates),
+                }) as Box<dyn ModelStream>)
+            })
+        }
+    }
+
+    impl ModelStream for GatedQueueStream {
+        fn next<'a>(
+            &'a mut self,
+            cancel: &'a dyn Cancellation,
+        ) -> Operation<'a, Option<ModelUpdate>> {
+            Box::pin(async move {
+                if let Some(rx) = self.release.take() {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            return Err(BoundaryError::new("cancelled", "model stream cancelled"));
+                        }
+                        _ = rx => {}
+                    }
+                }
+                Ok(self.updates.pop_front())
+            })
+        }
+    }
+
     async fn wait_completed(rx: &mut mpsc::UnboundedReceiver<DesktopStreamEnvelope>) -> String {
         while let Some(env) = rx.recv().await {
             if let DesktopStreamEnvelope::RunCompleted { status, .. } = env {
@@ -1546,26 +1618,30 @@ scopes = ["docs:read"]
         let home = root.path().join("home");
         let workspace = root.path().join("workspace");
         let cfg = test_config_with_workspace(&home, &workspace, "manual");
-        let state = HostService::with_config(cfg).with_test_model(Arc::new(|| {
-            Arc::new(QueueModel::new(vec![
-                vec![ModelUpdate::Finished {
-                    items: vec![HistoryItem::ToolCall(ToolCall {
-                        call_id: "call_todo".into(),
-                        name: "todo_write".into(),
-                        arguments:
-                            r#"{"todos":[{"id":"1","content":"Check","status":"completed"}]}"#
-                                .into(),
-                    })],
-                    usage: None,
-                }],
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+        let state = HostService::with_config(cfg).with_test_model(Arc::new(move || {
+            Arc::new(GatedQueueModel::new(
                 vec![
-                    ModelUpdate::TextDelta("Done".into()),
-                    ModelUpdate::Finished {
-                        items: vec![HistoryItem::AssistantText("Done".into())],
+                    vec![ModelUpdate::Finished {
+                        items: vec![HistoryItem::ToolCall(ToolCall {
+                            call_id: "call_todo".into(),
+                            name: "todo_write".into(),
+                            arguments:
+                                r#"{"todos":[{"id":"1","content":"Check","status":"completed"}]}"#
+                                    .into(),
+                        })],
                         usage: None,
-                    },
+                    }],
+                    vec![
+                        ModelUpdate::TextDelta("Done".into()),
+                        ModelUpdate::Finished {
+                            items: vec![HistoryItem::AssistantText("Done".into())],
+                            usage: None,
+                        },
+                    ],
                 ],
-            ]))
+                entered_tx.clone(),
+            ))
         }));
 
         let s1 = state.new_session_for(1, None, None).await.unwrap();
@@ -1586,11 +1662,15 @@ scopes = ["docs:read"]
             .await
             .unwrap();
         let run_id = submit.run_id.clone();
+        // The model is gated inside its first stream: the run is mid-flight
+        // but has not produced the tool call yet.
+        let release = entered_rx.recv().await.unwrap();
 
         // Disconnect the owner BEFORE the run raises any approval: the run
         // keeps executing and parks the eventual approval on the detached
         // control, with no live connection it could be answered from.
         state.on_client_disconnected(1).await;
+        let _ = release.send(());
 
         // Drain the orphan stream until the run parks an approval. The
         // detached control owns the pending entry, ownerless.
@@ -1628,7 +1708,10 @@ scopes = ["docs:read"]
             .await
             .unwrap();
         assert!(adopt.bootstrap.run_active);
-        assert_eq!(adopt.bootstrap.active_run_id.as_deref(), Some(run_id.as_str()));
+        assert_eq!(
+            adopt.bootstrap.active_run_id.as_deref(),
+            Some(run_id.as_str())
+        );
         let replayed = adopt
             .bootstrap
             .pending_approval
@@ -1706,7 +1789,10 @@ scopes = ["docs:read"]
             .await
             .unwrap();
         assert!(adopt.bootstrap.run_active);
-        assert_eq!(adopt.bootstrap.active_run_id.as_deref(), Some(run_id.as_str()));
+        assert_eq!(
+            adopt.bootstrap.active_run_id.as_deref(),
+            Some(run_id.as_str())
+        );
 
         // The adopting connection stops the run by run_id (the desktop Stop
         // path now sends this). An unrelated third connection still cannot
