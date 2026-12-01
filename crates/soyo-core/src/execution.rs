@@ -462,7 +462,7 @@ pub fn probe_host_environment(configured_backend: BackendKind) -> HostEnvironmen
 /// `SAYA_RUNTIME_DIR` fallback), the platform temp directory, then `/var/tmp`.
 ///
 /// The override is materialized on demand only after it passes
-/// [`select_runtime_base`]'s containment checks; a rejected override (a
+/// [`qualifying_runtime_bases`]' containment checks; a rejected override (a
 /// relative path, or one inside the workspace, a writable root, or a
 /// protected path) falls back to the platform candidates with a diagnostic
 /// instead of failing the run, and never leaves a directory behind. Setting
@@ -509,20 +509,10 @@ fn normalized_runtime_candidate(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Pick the first candidate that lies outside the workspace (for non-browser
-/// environments), every writable root, and every protected path, so the
+/// Candidates that lie outside the workspace (for non-browser environments),
+/// every writable root, and every protected path, in preference order, so the
 /// private runtime directory can never shadow, leak into agent-writable
 /// paths, or land inside a path the sandbox must deny writes to.
-fn select_runtime_base(
-    candidates: &[PathBuf],
-    workspace: &Path,
-    write_roots: &[PathBuf],
-    protected_paths: &[PathBuf],
-    browser: bool,
-) -> Option<PathBuf> {
-    qualifying_runtime_bases(candidates, workspace, write_roots, protected_paths, browser).next()
-}
-
 fn qualifying_runtime_bases<'a>(
     candidates: &'a [PathBuf],
     workspace: &'a Path,
@@ -1542,6 +1532,19 @@ fn browser_unavailable(message: impl Into<String>) -> BoundaryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// First qualifying candidate, mirroring the production loop's order.
+    fn select_runtime_base(
+        candidates: &[PathBuf],
+        workspace: &Path,
+        write_roots: &[PathBuf],
+        protected_paths: &[PathBuf],
+        browser: bool,
+    ) -> Option<PathBuf> {
+        qualifying_runtime_bases(candidates, workspace, write_roots, protected_paths, browser)
+            .next()
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires the supported Linux kernel and pinned native isolation tools"]
