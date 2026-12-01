@@ -1576,3 +1576,62 @@ ca_path = "/tmp/ca.pem"
         .is_err()
     );
 }
+
+#[test]
+fn openai_official_provider_flag_requires_the_responses_protocol() {
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let base_env = || {
+        env(&[
+            ("HOME", temp.path().to_str().unwrap()),
+            ("EXAMPLE_KEY", "fixture-secret"),
+        ])
+    };
+    let base = config::load(
+        Overrides {
+            config: Some(write(temp.path(), "base.toml", fixture())),
+            ..Default::default()
+        },
+        base_env(),
+        &workspace,
+    )
+    .unwrap();
+    assert!(!base.profiles["responses"].openai_official_provider);
+
+    let responses_toml = fixture().replace(
+        "[profiles.responses]\nprotocol = \"openai-responses\"",
+        "[profiles.responses]\nprotocol = \"openai-responses\"\nopenai_official_provider = true",
+    );
+    let responses = config::load(
+        Overrides {
+            config: Some(write(temp.path(), "responses.toml", &responses_toml)),
+            ..Default::default()
+        },
+        base_env(),
+        &workspace,
+    )
+    .unwrap();
+    assert!(responses.profiles["responses"].openai_official_provider);
+    assert_ne!(
+        base.profiles["responses"].fingerprint().unwrap(),
+        responses.profiles["responses"].fingerprint().unwrap()
+    );
+
+    let chat_toml = fixture().replace(
+        "[profiles.chat]\nprotocol = \"openai-chat-completions\"",
+        "[profiles.chat]\nprotocol = \"openai-chat-completions\"\nopenai_official_provider = true",
+    );
+    assert!(
+        config::load(
+            Overrides {
+                config: Some(write(temp.path(), "chat.toml", &chat_toml)),
+                ..Default::default()
+            },
+            base_env(),
+            &workspace,
+        )
+        .is_err(),
+        "openai_official_provider requires the responses protocol"
+    );
+}

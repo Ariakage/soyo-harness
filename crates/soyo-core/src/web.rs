@@ -287,18 +287,20 @@ impl WebSettings {
 /// other Anthropic-compatible endpoints are never offered a server tool they
 /// do not implement. OpenAI Responses follows the same rule: only the
 /// official `https://api.openai.com/v1` base URL is builtin-capable by
-/// default; a custom base URL never receives the builtin `web_search`
-/// declaration (compatible gateways that truly implement it can still opt in
-/// with `mode = "native"`, which bypasses the origin gate by explicit user
-/// choice).
+/// default, and a custom base URL becomes builtin-capable only through the
+/// explicit `openai_official_provider` profile flag — gateways that reject
+/// the builtin tool never receive it by default.
 pub fn native_search_supported(
     protocol: crate::config::Protocol,
     anthropic_official_provider: bool,
+    openai_official_provider: bool,
     base_url: &str,
 ) -> bool {
     match protocol {
         crate::config::Protocol::AnthropicMessages => anthropic_official_provider,
-        crate::config::Protocol::Responses => crate::config::openai_official_base_url(base_url),
+        crate::config::Protocol::Responses => {
+            openai_official_provider || crate::config::openai_official_base_url(base_url)
+        }
         crate::config::Protocol::ChatCompletions => false,
     }
 }
@@ -1498,6 +1500,7 @@ mod tests {
         assert!(native_search_supported(
             Protocol::Responses,
             false,
+            false,
             official
         ));
         // A custom base URL never receives the builtin `web_search`
@@ -1510,23 +1513,34 @@ mod tests {
             "not a url",
         ] {
             assert!(
-                !native_search_supported(Protocol::Responses, false, custom),
+                !native_search_supported(Protocol::Responses, false, false, custom),
                 "custom base URL {custom} must not be builtin-capable"
             );
+            // The profile flag is the explicit opt-in for gateways that
+            // truly implement the builtin tool.
+            assert!(native_search_supported(
+                Protocol::Responses,
+                false,
+                true,
+                custom
+            ));
         }
         assert!(!native_search_supported(
             Protocol::ChatCompletions,
+            true,
             true,
             official
         ));
         assert!(native_search_supported(
             Protocol::AnthropicMessages,
             true,
+            false,
             "https://api.anthropic.com"
         ));
         assert!(!native_search_supported(
             Protocol::AnthropicMessages,
             false,
+            true,
             "https://api.anthropic.com"
         ));
     }

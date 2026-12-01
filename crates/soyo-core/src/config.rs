@@ -235,10 +235,9 @@ fn default_version() -> String {
 /// Whether the profile points at the official OpenAI Responses API, which
 /// implements the builtin `web_search` tool. Self-hosted gateways and
 /// compatible third-party endpoints usually reject that tool with a 4xx, so
-/// only the official origin is builtin-capable by default. A profile may opt
-/// in explicitly by overriding its `base_url` and confirming compatibility
-/// through `[web.search].mode = "native"`, which declares the builtin tool
-/// without this origin check.
+/// only the official origin is builtin-capable by default. Gateways that
+/// truly implement the tool opt in with the `openai_official_provider`
+/// profile flag instead.
 pub fn openai_official_base_url(base_url: &str) -> bool {
     let Ok(url) = Url::parse(base_url) else {
         return false;
@@ -300,6 +299,13 @@ pub struct Profile {
     /// thinking with summarized display, and bounded max_tokens text continuation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub anthropic_official_provider: bool,
+    /// Opt-in declaration that this `openai-responses` endpoint implements the
+    /// builtin `web_search` tool. The official API base is recognized
+    /// automatically; a custom base URL stays builtin-capable only with this
+    /// flag, so gateways that reject the builtin tool never receive it by
+    /// default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub openai_official_provider: bool,
     /// Optional explicit rates; excluded from the provider identity fingerprint.
     #[serde(default, skip_serializing)]
     pub pricing: Option<Pricing>,
@@ -367,6 +373,8 @@ struct RawProfile {
     prompt_cache: bool,
     #[serde(default, alias = "anthropic_offical_provider")]
     anthropic_official_provider: bool,
+    #[serde(default)]
+    openai_official_provider: bool,
     pricing: Option<Pricing>,
     #[serde(default)]
     capabilities: ProfileCapabilities,
@@ -411,6 +419,7 @@ impl TryFrom<RawProfile> for Profile {
             omit_reasoning_include: raw.omit_reasoning_include,
             prompt_cache: raw.prompt_cache,
             anthropic_official_provider: raw.anthropic_official_provider,
+            openai_official_provider: raw.openai_official_provider,
             pricing: raw.pricing,
             capabilities: raw.capabilities,
         })
@@ -1058,6 +1067,11 @@ fn validate_profile(p: &Profile, env: &Environment) -> Result<(), BoundaryError>
     if p.anthropic_official_provider && p.protocol != Protocol::AnthropicMessages {
         return Err(invalid(
             "anthropic_official_provider requires anthropic-messages protocol",
+        ));
+    }
+    if p.openai_official_provider && p.protocol != Protocol::Responses {
+        return Err(invalid(
+            "openai_official_provider requires responses protocol",
         ));
     }
     if p.protocol == Protocol::AnthropicMessages
