@@ -183,12 +183,14 @@
 
 ### 7.2 桌面 UI 实机渲染截图（`docs/design/screenshots/desktop/`）
 
-以下 12 张 PNG 均在无头 Chromium CDP 中以 Vite 预览服务（`?preview=1&chrome=clean`）按 `deviceScaleFactor=2` 实际渲染并完成控制台零错误、零横向溢出、Composer 工具栏零折行／零裁切检查；`Settings › Experimental` 两张截图已随 F-16/F-17 开关重拍覆盖 4 项开关布局。F-12 追加 5 张 `Settings › Observe` 截图（用量深浅两主题 + 时间线／诊断／报告深色），同样经该无头渲染流程生成：
+以下 12 张 PNG 均在无头 Chromium CDP 中以 Vite 预览服务（`?preview=1&chrome=clean`）按 `deviceScaleFactor=2` 实际渲染并完成控制台零错误、零横向溢出、Composer 工具栏零折行／零裁切检查；`Settings › Experimental` 两张截图已随 F-16/F-17 开关重拍覆盖 4 项开关布局。F-12 追加 5 张 `Settings › Observe` 截图（用量深浅两主题 + 时间线／诊断／报告深色），同样经该无头渲染流程生成。2026-12-01 审查修复批次（A-02／A-08）追加 4 张编辑回退状态截图：媒体轮次后的编辑按钮禁用态，以及「编辑消息」回填草稿时未保留附件的提示，深浅两主题各一组，经 Vite 预览（`?preview=1&chrome=clean`）于 `1280×840` 实际渲染：
 
 | 场景与断点 | Soyo Dark | Soyo Light |
 | :--- | :--- | :--- |
 | Home 空态（`1280×840`） | [home-dark-1280x840.png](screenshots/desktop/home-dark-1280x840.png) | [home-light-1280x840.png](screenshots/desktop/home-light-1280x840.png) |
 | 对话态 + Diff + 常驻 Inspector（`1280×840`） | [conversation-dark-1280x840.png](screenshots/desktop/conversation-dark-1280x840.png) | [conversation-light-1280x840.png](screenshots/desktop/conversation-light-1280x840.png) |
+| 对话态 · 媒体轮次后编辑禁用（`1280×840`） | [conversation-media-edit-blocked-dark-1280x840.png](screenshots/desktop/conversation-media-edit-blocked-dark-1280x840.png) | [conversation-media-edit-blocked-light-1280x840.png](screenshots/desktop/conversation-media-edit-blocked-light-1280x840.png) |
+| 对话态 · 编辑回填附件未保留提示（`1280×840`） | [conversation-edit-dropped-attachment-dark-1280x840.png](screenshots/desktop/conversation-edit-dropped-attachment-dark-1280x840.png) | [conversation-edit-dropped-attachment-light-1280x840.png](screenshots/desktop/conversation-edit-dropped-attachment-light-1280x840.png) |
 | 窄窗折叠侧栏（`900×620`） | [conversation-dark-900x620.png](screenshots/desktop/conversation-dark-900x620.png) | [conversation-light-900x620.png](screenshots/desktop/conversation-light-900x620.png) |
 | 审批请求卡片（`1280×840`） | [approval-dark-1280x840.png](screenshots/desktop/approval-dark-1280x840.png) | — |
 | Settings › Appearance（`1280×840`） | [settings-appearance-dark-1280x840.png](screenshots/desktop/settings-appearance-dark-1280x840.png) | [settings-appearance-light-1280x840.png](screenshots/desktop/settings-appearance-light-1280x840.png) |
